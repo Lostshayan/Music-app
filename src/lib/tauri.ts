@@ -43,6 +43,10 @@ export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+export function isAndroid(): boolean {
+  return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
+}
+
 export function extractYouTubeId(input: string): string | null {
   const trimmed = input.trim();
   const shortMatch = trimmed.match(/youtu\.be\/([A-Za-z0-9_-]{11})/);
@@ -72,6 +76,12 @@ export async function fetchRadio(videoId: string): Promise<Track[]> {
 
 export async function getStreamUrl(videoId: string): Promise<string> {
   return invoke<string>("get_stream_url", { videoId });
+}
+
+export async function getAudioBlobUrl(videoId: string): Promise<string> {
+  const buf = await invoke<ArrayBuffer>("get_audio_bytes", { videoId });
+  const blob = new Blob([buf], { type: "audio/mp4" });
+  return URL.createObjectURL(blob);
 }
 
 const prefetchedIds = new Set<string>();

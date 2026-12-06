@@ -51,8 +51,10 @@ import {
   fetchRadio,
   fetchSearchSuggestions,
   fetchSponsorBlock,
+  getAudioBlobUrl,
   getStreamUrl,
   highResThumb,
+  isAndroid,
   isTauri,
   LyricsResult,
   prefetchStream,
@@ -147,6 +149,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
   const activeLyricRef = useRef<HTMLParagraphElement | null>(null);
   const skippedRef = useRef<Set<string>>(new Set());
 
@@ -405,10 +408,31 @@ export default function App() {
       setCurrentTime(0);
       setDuration(track.durationSecs ?? 0);
       try {
-        const streamUrl = await getStreamUrl(track.id);
+        if (blobUrlRef.current) {
+          URL.revokeObjectURL(blobUrlRef.current);
+          blobUrlRef.current = null;
+        }
+        const streamUrl = isAndroid()
+          ? await getAudioBlobUrl(track.id)
+          : await getStreamUrl(track.id);
+        if (streamUrl.startsWith("blob:")) {
+          blobUrlRef.current = streamUrl;
+        }
         audioRef.current.src = streamUrl;
         audioRef.current.volume = muted ? 0 : volume;
-        await audioRef.current.play();
+        try {
+          await audioRef.current.play();
+        } catch {
+          // Fallback to IPC Blob if localhost HTTP stream failed
+          if (!streamUrl.startsWith("blob:")) {
+            const fallbackUrl = await getAudioBlobUrl(track.id);
+            blobUrlRef.current = fallbackUrl;
+            audioRef.current.src = fallbackUrl;
+            await audioRef.current.play();
+          } else {
+            throw new Error("Could not decode audio stream");
+          }
+        }
         setIsPlaying(true);
       } catch (err) {
         setIsPlaying(false);
