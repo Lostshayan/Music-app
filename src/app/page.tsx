@@ -47,6 +47,7 @@ import {
   highResThumb,
   isTauri,
   LyricsResult,
+  prefetchStream,
   searchSongs,
   Shelf,
   SponsorSegment,
@@ -152,7 +153,11 @@ export default function App() {
     }
     setHomeLoading(true);
     fetchHomeFeed()
-      .then((data) => setShelves(data))
+      .then((data) => {
+        setShelves(data);
+        // Pre-warm the first few visible tracks for instant first click
+        data[0]?.tracks.slice(0, 3).forEach((t) => prefetchStream(t.id));
+      })
       .catch((err) => showToast(`Feed error: ${err}`))
       .finally(() => setHomeLoading(false));
   }, [showToast]);
@@ -271,7 +276,13 @@ export default function App() {
     fetchSponsorBlock(currentTrack.id)
       .then((segs) => setSegments(segs))
       .catch(() => setSegments([]));
-  }, [currentTrack, inTauri]);
+
+    // Prefetch next 2 tracks in queue for instant skips / gapless transitions
+    for (let offset = 1; offset <= 2; offset++) {
+      const next = queue[currentIndex + offset];
+      if (next) prefetchStream(next.id);
+    }
+  }, [currentIndex, currentTrack, inTauri, queue]);
 
   const loadAndPlay = useCallback(
     async (track: Track) => {
@@ -1769,6 +1780,7 @@ function ShelfCarousel({
         {shelf.tracks.map((track) => (
           <div
             key={track.id}
+            onMouseEnter={() => prefetchStream(track.id)}
             onClick={() => onPlay(track)}
             className="group w-40 shrink-0 cursor-pointer"
           >
@@ -1824,6 +1836,7 @@ function TrackList({
         return (
           <div
             key={track.id}
+            onMouseEnter={() => prefetchStream(track.id)}
             onClick={() => onPlay(track)}
             className={`group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 transition ${
               active

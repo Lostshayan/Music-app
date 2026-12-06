@@ -3,11 +3,7 @@ mod model;
 mod proxy;
 mod ytm;
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use tauri::State;
-use tokio::sync::Mutex;
 
 use model::{LyricsResult, Shelf, SponsorSegment, Track};
 use proxy::ProxyState;
@@ -15,6 +11,7 @@ use proxy::ProxyState;
 struct AppState {
     http: reqwest::Client,
     proxy_port: u16,
+    proxy_state: ProxyState,
 }
 
 #[tauri::command]
@@ -44,6 +41,13 @@ fn get_stream_url(state: State<'_, AppState>, video_id: String) -> String {
 }
 
 #[tauri::command]
+async fn prefetch_stream(state: State<'_, AppState>, video_id: String) -> Result<(), String> {
+    proxy::prefetch(&state.proxy_state, &video_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_lyrics(state: State<'_, AppState>, track: Track) -> Result<LyricsResult, String> {
     ytm::get_lyrics(&state.http, &track)
         .await
@@ -63,25 +67,28 @@ async fn get_sponsorblock(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let http = reqwest::Client::builder()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(8)
         .build()
         .expect("failed to build HTTP client");
 
-    let proxy_state = ProxyState {
-        http: http.clone(),
-        visitor_data: Arc::new(Mutex::new(String::new())),
-        cache: Arc::new(Mutex::new(HashMap::new())),
-    };
+    let proxy_state = ProxyState::new(http.clone());
 
     let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-    let proxy_port = rt.block_on(proxy::start(proxy_state));
+    let proxy_port = rt.block_on(proxy::start(proxy_state.clone()));
 
     tauri::Builder::default()
-        .manage(AppState { http, proxy_port })
+        .manage(AppState {
+            http,
+            proxy_port,
+            proxy_state,
+        })
         .invoke_handler(tauri::generate_handler![
             search_songs,
             home_feed,
             get_radio,
             get_stream_url,
+            prefetch_stream,
             get_lyrics,
             get_sponsorblock,
         ])
