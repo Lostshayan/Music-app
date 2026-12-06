@@ -122,7 +122,10 @@ pub async fn home_feed(http: &reqwest::Client) -> anyhow::Result<Vec<Shelf>> {
 
     if let Some(sections) = sections {
         for section in sections {
-            if let Some(carousel) = section.get("musicCarouselShelfRenderer") {
+            if let Some(carousel) = section
+                .get("musicCarouselShelfRenderer")
+                .or_else(|| section.get("musicImmersiveCarouselShelfRenderer"))
+            {
                 let title = runs_text(&carousel["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]);
                 let mut tracks = Vec::new();
                 if let Some(contents) = carousel["contents"].as_array() {
@@ -140,6 +143,26 @@ pub async fn home_feed(http: &reqwest::Client) -> anyhow::Result<Vec<Shelf>> {
                         tracks,
                     });
                 }
+            }
+        }
+    }
+
+    // Fallback if FEmusic_home returned no playable shelves on this IP/region
+    if shelves.is_empty() {
+        if let Ok(hits) = search_songs(http, "top hits 2025").await {
+            if !hits.is_empty() {
+                shelves.push(Shelf {
+                    title: "Top Picks".to_owned(),
+                    tracks: hits,
+                });
+            }
+        }
+        if let Ok(chill) = search_songs(http, "chill vibes music").await {
+            if !chill.is_empty() {
+                shelves.push(Shelf {
+                    title: "Chill Vibes".to_owned(),
+                    tracks: chill,
+                });
             }
         }
     }
