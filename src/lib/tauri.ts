@@ -26,6 +26,14 @@ export interface LyricsResult {
   plain?: string | null;
 }
 
+export function highResThumb(url?: string | null, size = 800): string | undefined {
+  if (!url) return undefined;
+  if (url.includes("googleusercontent.com") || url.includes("ggpht.com")) {
+    return url.replace(/=w\d+-h\d+[^&]*/i, `=w${size}-h${size}-l90-rj`);
+  }
+  return url;
+}
+
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }

@@ -2,25 +2,40 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Disc3,
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  FolderPlus,
   Heart,
   Home,
+  Library,
   ListMusic,
+  ListPlus,
   Loader2,
+  Menu,
   Mic2,
+  MoreHorizontal,
+  Music2,
   Pause,
   Play,
   Plus,
   Repeat,
   Repeat1,
+  RotateCw,
   Search,
+  Settings,
   Shuffle,
   SkipBack,
   SkipForward,
   Trash2,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
+import { AppLogo } from "@/components/AppLogo";
 import { activeLyricIndex, LyricLine, parseLrc } from "@/lib/lrc";
 import {
   extractYouTubeId,
@@ -29,6 +44,7 @@ import {
   fetchRadio,
   fetchSponsorBlock,
   getStreamUrl,
+  highResThumb,
   isTauri,
   LyricsResult,
   searchSongs,
@@ -37,8 +53,28 @@ import {
   Track,
 } from "@/lib/tauri";
 
-type Tab = "home" | "search" | "lyrics" | "queue" | "liked";
+type Tab = "home" | "explore" | "library" | "search" | "queue" | "settings";
 type RepeatMode = "off" | "all" | "one";
+
+interface Playlist {
+  id: string;
+  name: string;
+  tracks: Track[];
+  createdAt: number;
+}
+
+const MOODS = [
+  "Energize",
+  "Workout",
+  "Feel good",
+  "Commute",
+  "Relax",
+  "Party",
+  "Romance",
+  "Sad",
+  "Focus",
+  "Sleep",
+];
 
 function formatTime(secs: number): string {
   if (!Number.isFinite(secs) || secs < 0) return "0:00";
@@ -50,11 +86,14 @@ function formatTime(secs: number): string {
 export default function App() {
   const [inTauri, setInTauri] = useState(true);
   const [tab, setTab] = useState<Tab>("home");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
 
   // Data
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [homeLoading, setHomeLoading] = useState(true);
   const [query, setQuery] = useState("");
+  const [activeMood, setActiveMood] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [searching, setSearching] = useState(false);
 
@@ -70,11 +109,20 @@ export default function App() {
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<RepeatMode>("off");
 
-  // Extras
+  // Library & Playlists
   const [liked, setLiked] = useState<Track[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
+  const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [pickerNewName, setPickerNewName] = useState("");
+
+  // Extras
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [segments, setSegments] = useState<SponsorSegment[]>([]);
+  const [sponsorBlockEnabled, setSponsorBlockEnabled] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -82,6 +130,10 @@ export default function App() {
   const skippedRef = useRef<Set<string>>(new Set());
 
   const currentTrack = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
+  const selectedPlaylist = useMemo(
+    () => playlists.find((p) => p.id === selectedPlaylistId) ?? null,
+    [playlists, selectedPlaylistId]
+  );
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -93,11 +145,24 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Load liked songs from localStorage & Home feed from Tauri
+  const loadHome = useCallback(() => {
+    if (!isTauri()) {
+      setHomeLoading(false);
+      return;
+    }
+    setHomeLoading(true);
+    fetchHomeFeed()
+      .then((data) => setShelves(data))
+      .catch((err) => showToast(`Feed error: ${err}`))
+      .finally(() => setHomeLoading(false));
+  }, [showToast]);
+
   useEffect(() => {
     try {
-      const saved = localStorage.getItem("ytm_next_liked");
-      if (saved) setLiked(JSON.parse(saved));
+      const savedLiked = localStorage.getItem("ytm_next_liked");
+      if (savedLiked) setLiked(JSON.parse(savedLiked));
+      const savedPlaylists = localStorage.getItem("ytm_next_playlists");
+      if (savedPlaylists) setPlaylists(JSON.parse(savedPlaylists));
     } catch {
       // ignore
     }
@@ -108,12 +173,69 @@ export default function App() {
       setHomeLoading(false);
       return;
     }
+    loadHome();
+  }, [loadHome]);
 
-    fetchHomeFeed()
-      .then((data) => setShelves(data))
-      .catch((err) => showToast(`Home feed error: ${err}`))
-      .finally(() => setHomeLoading(false));
-  }, [showToast]);
+  const savePlaylists = useCallback((next: Playlist[]) => {
+    setPlaylists(next);
+    try {
+      localStorage.setItem("ytm_next_playlists", JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const createPlaylist = useCallback(
+    (name: string, initialTrack?: Track) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const created: Playlist = {
+        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: trimmed,
+        tracks: initialTrack ? [initialTrack] : [],
+        createdAt: Date.now(),
+      };
+      savePlaylists([created, ...playlists]);
+      showToast(
+        initialTrack
+          ? "Song uploaded"
+          : `Created playlist "${trimmed}"`
+      );
+    },
+    [playlists, savePlaylists, showToast]
+  );
+
+  const toggleTrackInPlaylist = useCallback(
+    (playlistId: string, track: Track) => {
+      const next = playlists.map((p) => {
+        if (p.id !== playlistId) return p;
+        const exists = p.tracks.some((t) => t.id === track.id);
+        showToast(
+          exists
+            ? `Removed from "${p.name}"`
+            : "Song uploaded"
+        );
+        return {
+          ...p,
+          tracks: exists
+            ? p.tracks.filter((t) => t.id !== track.id)
+            : [...p.tracks, track],
+        };
+      });
+      savePlaylists(next);
+    },
+    [playlists, savePlaylists, showToast]
+  );
+
+  const deletePlaylist = useCallback(
+    (playlistId: string) => {
+      const target = playlists.find((p) => p.id === playlistId);
+      savePlaylists(playlists.filter((p) => p.id !== playlistId));
+      if (selectedPlaylistId === playlistId) setSelectedPlaylistId(null);
+      if (target) showToast(`Deleted "${target.name}"`);
+    },
+    [playlists, savePlaylists, selectedPlaylistId, showToast]
+  );
 
   const toggleLike = useCallback((track: Track) => {
     setLiked((prev) => {
@@ -133,7 +255,6 @@ export default function App() {
     [liked]
   );
 
-  // Load lyrics & SponsorBlock whenever track changes
   useEffect(() => {
     if (!currentTrack || !inTauri) {
       setLyrics(null);
@@ -152,7 +273,6 @@ export default function App() {
       .catch(() => setSegments([]));
   }, [currentTrack, inTauri]);
 
-  // Play a specific index in the queue
   const loadAndPlay = useCallback(
     async (track: Track) => {
       if (!audioRef.current) return;
@@ -262,14 +382,12 @@ export default function App() {
     }
   }, [currentTrack]);
 
-  // Sync volume
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.volume = muted ? 0 : volume;
     }
   }, [volume, muted]);
 
-  // OS Media Session integration
   useEffect(() => {
     if (!currentTrack || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
       return;
@@ -278,7 +396,7 @@ export default function App() {
       title: currentTrack.title,
       artist: currentTrack.artist,
       album: currentTrack.album ?? undefined,
-      artwork: currentTrack.thumb ? [{ src: currentTrack.thumb }] : [],
+      artwork: currentTrack.thumb ? [{ src: highResThumb(currentTrack.thumb, 512) ?? currentTrack.thumb }] : [],
     });
     navigator.mediaSession.setActionHandler("play", togglePlayPause);
     navigator.mediaSession.setActionHandler("pause", togglePlayPause);
@@ -286,10 +404,8 @@ export default function App() {
     navigator.mediaSession.setActionHandler("nexttrack", handleNext);
   }, [currentTrack, handleNext, handlePrev, togglePlayPause]);
 
-  // Search handler (also supports pasting YouTube URLs)
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = query.trim();
+  const runSearch = async (term: string) => {
+    const q = term.trim();
     if (!q) return;
 
     const ytId = extractYouTubeId(q);
@@ -309,6 +425,7 @@ export default function App() {
       return;
     }
 
+    setNowPlayingOpen(false);
     setTab("search");
     setSearching(true);
     try {
@@ -319,6 +436,18 @@ export default function App() {
     } finally {
       setSearching(false);
     }
+  };
+
+  const handleSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActiveMood(null);
+    await runSearch(query);
+  };
+
+  const handleMoodClick = async (mood: string) => {
+    setActiveMood(mood);
+    setQuery(`${mood} music`);
+    await runSearch(`${mood} music`);
   };
 
   const parsedLyrics: LyricLine[] = useMemo(() => {
@@ -332,33 +461,36 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (tab === "lyrics" && activeLyricRef.current) {
+    if (nowPlayingOpen && activeLyricRef.current) {
       activeLyricRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
     }
-  }, [activeLine, tab]);
+  }, [activeLine, nowPlayingOpen]);
 
   const addToQueue = (track: Track) => {
     setQueue((prev) => [...prev, track]);
     showToast(`Added "${track.title}" to queue`);
   };
 
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
   return (
-    <div className="relative flex h-screen w-screen flex-col bg-zinc-950 text-zinc-100">
-      {/* Hidden native audio element streaming from Rust localhost proxy */}
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#080b14] text-white">
+      {/* Hidden native audio element */}
       <audio
         ref={audioRef}
         onTimeUpdate={() => {
           if (!audioRef.current) return;
           const t = audioRef.current.currentTime;
           setCurrentTime(t);
-          // SponsorBlock auto-skip
-          for (const seg of segments) {
-            const key = `${seg.start}-${seg.end}`;
-            if (t >= seg.start && t < seg.end - 0.5 && !skippedRef.current.has(key)) {
-              skippedRef.current.add(key);
-              audioRef.current.currentTime = seg.end;
-              showToast(`Skipped ${seg.category.replace("_", " ")} segment`);
-              break;
+          if (sponsorBlockEnabled) {
+            for (const seg of segments) {
+              const key = `${seg.start}-${seg.end}`;
+              if (t >= seg.start && t < seg.end - 0.5 && !skippedRef.current.has(key)) {
+                skippedRef.current.add(key);
+                audioRef.current.currentTime = seg.end;
+                showToast(`Skipped ${seg.category.replace("_", " ")}`);
+                break;
+              }
             }
           }
         }}
@@ -376,149 +508,488 @@ export default function App() {
         onPause={() => setIsPlaying(false)}
       />
 
-      {/* Ambient background glow from current track */}
-      {currentTrack?.thumb && (
+      {/* Rich Luminous Ambient Backdrop (feeds Apple vibrancy glass) */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
         <div
-          className="pointer-events-none absolute inset-0 opacity-20 blur-3xl transition-all duration-1000"
+          className="absolute inset-0"
           style={{
-            backgroundImage: `url(${currentTrack.thumb})`,
-            backgroundSize: "cover",
-            backgroundPosition: "center",
+            background:
+              "radial-gradient(circle at 14% 84%, rgba(210, 92, 52, 0.52), transparent 48%), radial-gradient(circle at 86% 18%, rgba(42, 108, 224, 0.58), transparent 52%), radial-gradient(circle at 50% 50%, rgba(124, 58, 237, 0.22), transparent 60%), linear-gradient(135deg, #090e1c 0%, #101b36 50%, #1d1218 100%)",
           }}
         />
-      )}
+        {currentTrack?.thumb && (
+          <div
+            className="absolute inset-0 scale-125 opacity-60 blur-[100px] saturate-[1.8] transition-all duration-1000"
+            style={{
+              backgroundImage: `url(${highResThumb(currentTrack.thumb, 600)})`,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
+            }}
+          />
+        )}
+        <div className="absolute inset-0 bg-black/20" />
+      </div>
 
-      {/* Main Workspace */}
+      {/* Main Window Area (Sidebar + Content) */}
       <div className="relative z-10 flex min-h-0 flex-1">
-        {/* Sidebar */}
-        <aside className="flex w-56 shrink-0 flex-col border-r border-white/10 bg-zinc-950/80 p-4 backdrop-blur-md">
-          <div className="mb-6 flex items-center gap-2.5 px-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-red-500 text-white shadow-lg shadow-red-500/20">
-              <Disc3 className="h-5 w-5" />
-            </div>
-            <span className="text-base font-semibold tracking-tight">YT Music Next</span>
+        {/* Apple Vibrancy Sidebar (Desktop) */}
+        <aside
+          className={`apple-glass-sidebar hidden shrink-0 flex-col transition-all duration-200 md:flex ${
+            sidebarOpen ? "w-52 px-3 py-3.5" : "w-16 items-center px-2 py-3.5"
+          }`}
+        >
+          {/* Brand Row */}
+          <div
+            className={`mb-5 flex items-center gap-2.5 px-1.5 ${
+              sidebarOpen ? "" : "justify-center"
+            }`}
+            data-tauri-drag-region
+          >
+            <button
+              onClick={() => setSidebarOpen((o) => !o)}
+              className="rounded-lg p-1.5 text-white/75 transition hover:bg-white/10 hover:text-white"
+              title="Toggle sidebar"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <AppLogo className="h-6 w-6 shrink-0 drop-shadow-md" />
+            {sidebarOpen && (
+              <span className="text-[15px] font-semibold tracking-tight text-white">
+                Music
+              </span>
+            )}
           </div>
 
-          <nav className="flex flex-col gap-1">
+          {/* Primary Nav */}
+          <nav className="space-y-1">
             {(
               [
                 { id: "home", label: "Home", icon: Home },
-                { id: "search", label: "Search", icon: Search },
-                { id: "lyrics", label: "Lyrics", icon: Mic2 },
-                { id: "queue", label: `Queue (${queue.length})`, icon: ListMusic },
-                { id: "liked", label: `Liked (${liked.length})`, icon: Heart },
+                { id: "explore", label: "Explore", icon: Compass },
+                { id: "library", label: "Library", icon: Library },
+                { id: "queue", label: "Up Next", icon: ListMusic },
               ] as const
-            ).map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                onClick={() => setTab(id)}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                  tab === id
-                    ? "bg-white/10 text-white"
-                    : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{label}</span>
-              </button>
-            ))}
+            ).map(({ id, label, icon: Icon }) => {
+              const active = !nowPlayingOpen && tab === id;
+              return (
+                <button
+                  key={id}
+                  onClick={() => {
+                    setNowPlayingOpen(false);
+                    if (id === "library") setSelectedPlaylistId(null);
+                    setTab(id);
+                  }}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13px] font-medium transition ${
+                    active
+                      ? "apple-glass-pill text-white"
+                      : "text-white/65 hover:bg-white/[0.07] hover:text-white"
+                  } ${sidebarOpen ? "" : "justify-center px-0"}`}
+                  title={label}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>{label}</span>}
+                </button>
+              );
+            })}
           </nav>
 
-          <div className="mt-auto rounded-lg border border-white/10 bg-white/[0.03] p-3 text-xs text-zinc-400">
-            <p className="font-medium text-zinc-200">Ad-Free Engine</p>
-            <p className="mt-1 leading-relaxed">
-              Streams via Rust InnerTube + localhost Range proxy with SponsorBlock.
-            </p>
+          {/* Quick Playlist List in Sidebar */}
+          {sidebarOpen && playlists.length > 0 && (
+            <div className="mt-6 min-h-0 flex-1 overflow-y-auto">
+              <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-white/35">
+                Playlists
+              </p>
+              <div className="space-y-0.5">
+                {playlists.map((pl) => {
+                  const active =
+                    !nowPlayingOpen && tab === "library" && selectedPlaylistId === pl.id;
+                  return (
+                    <button
+                      key={pl.id}
+                      onClick={() => {
+                        setNowPlayingOpen(false);
+                        setSelectedPlaylistId(pl.id);
+                        setTab("library");
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-[12.5px] transition ${
+                        active
+                          ? "bg-white/[0.12] font-medium text-white"
+                          : "text-white/60 hover:bg-white/[0.06] hover:text-white"
+                      }`}
+                    >
+                      <Music2 className="h-3.5 w-3.5 shrink-0 text-white/45" />
+                      <span className="truncate">{pl.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Bottom Settings */}
+          <div className="mt-auto pt-4">
+            <button
+              onClick={() => {
+                setNowPlayingOpen(false);
+                setTab("settings");
+              }}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13px] font-medium transition ${
+                !nowPlayingOpen && tab === "settings"
+                  ? "apple-glass-pill text-white"
+                  : "text-white/60 hover:bg-white/[0.07] hover:text-white"
+              } ${sidebarOpen ? "" : "justify-center px-0"}`}
+              title="Settings"
+            >
+              <Settings className="h-4 w-4 shrink-0" />
+              {sidebarOpen && <span>Settings</span>}
+            </button>
           </div>
         </aside>
 
-        {/* Main Content */}
-        <main className="flex min-w-0 flex-1 flex-col bg-zinc-950/60">
-          {/* Top Search Bar */}
-          <header className="flex items-center gap-4 border-b border-white/10 px-6 py-3.5">
-            <form onSubmit={handleSearch} className="relative flex-1 max-w-xl">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search songs or paste a YouTube link..."
-                className="w-full rounded-full border border-white/10 bg-white/5 py-2 pl-10 pr-4 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-red-500/60 focus:bg-white/10"
-              />
-            </form>
+        {/* Right Area: Top Bar + Browse Content */}
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          {/* Top Navigation + Frosted Pill Search Bar */}
+          <header
+            data-tauri-drag-region
+            className="flex h-14 shrink-0 items-center justify-between gap-2 px-4 pt-[env(safe-area-inset-top)] md:px-6"
+          >
+            <div className="flex flex-1 items-center gap-2.5 md:gap-3">
+              <div className="flex items-center gap-2 md:hidden">
+                <AppLogo className="h-6 w-6 shrink-0" />
+              </div>
+              <div className="hidden items-center gap-1 text-white/65 md:flex">
+                <button
+                  onClick={() => setTab("home")}
+                  className="rounded-full p-1.5 transition hover:bg-white/10 hover:text-white"
+                  title="Back"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={() => setTab("search")}
+                  className="rounded-full p-1.5 transition hover:bg-white/10 hover:text-white"
+                  title="Forward"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={loadHome}
+                  className="rounded-full p-1.5 transition hover:bg-white/10 hover:text-white"
+                  title="Refresh"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSearchSubmit} className="relative w-full max-w-md">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/55" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search songs, albums, artists"
+                  className="apple-glass-pill w-full rounded-full py-1.5 pl-9 pr-4 text-[13px] text-white placeholder-white/50 outline-none transition focus:bg-white/[0.14] focus:ring-1 focus:ring-white/30"
+                />
+              </form>
+            </div>
+
             {!inTauri && (
-              <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs text-amber-300">
-                Browser Preview (run <code className="font-mono">npm run tauri dev</code> for audio)
+              <span className="apple-glass-pill rounded-full px-3 py-1 text-[11px] text-amber-200">
+                Preview Mode — run <code className="font-mono">npm run tauri dev</code>
               </span>
             )}
           </header>
 
-          {/* Scrollable View */}
-          <div className="flex-1 overflow-y-auto p-6">
+          {/* Main Scrollable Content */}
+          <main className="flex-1 overflow-y-auto px-4 pb-6 md:px-6 md:pb-8">
             {tab === "home" && (
-              <div className="space-y-8">
+              <div className="space-y-7">
+                {/* Mood Filter Pills */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {MOODS.map((mood) => {
+                    const active = activeMood === mood;
+                    return (
+                      <button
+                        key={mood}
+                        onClick={() => handleMoodClick(mood)}
+                        className={`apple-glass-pill rounded-lg px-3 py-1.5 text-[12px] font-medium transition ${
+                          active
+                            ? "bg-white/25 text-white ring-1 ring-white/35"
+                            : "text-white/80 hover:bg-white/[0.16] hover:text-white"
+                        }`}
+                      >
+                        {mood}
+                      </button>
+                    );
+                  })}
+                </div>
+
                 {homeLoading ? (
-                  <div className="flex h-64 items-center justify-center text-zinc-400">
+                  <div className="flex h-64 items-center justify-center text-white/65">
                     <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                    Loading YouTube Music feed...
+                    Loading your music feed...
                   </div>
                 ) : shelves.length === 0 ? (
-                  <div className="rounded-xl border border-white/10 bg-white/[0.02] p-8 text-center text-zinc-400">
-                    <p className="text-base font-medium text-zinc-200">Ready to play</p>
-                    <p className="mt-1 text-sm">
-                      Search for any song above or paste a YouTube URL to start streaming without ads.
+                  <div className="apple-glass-surface rounded-2xl p-10 text-center">
+                    <AppLogo className="mx-auto mb-3 h-12 w-12" />
+                    <p className="text-[16px] font-semibold text-white">Ready to play</p>
+                    <p className="mt-1 text-[13px] text-white/60">
+                      Search for any song above, pick a mood chip, or paste a YouTube URL.
                     </p>
                   </div>
                 ) : (
                   shelves.map((shelf) => (
-                    <section key={shelf.title}>
-                      <h2 className="mb-3 text-lg font-semibold tracking-tight">{shelf.title}</h2>
-                      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                        {shelf.tracks.slice(0, 10).map((track) => (
-                          <div
-                            key={track.id}
-                            onClick={() => playTrack(track, shelf.tracks)}
-                            className="group cursor-pointer rounded-xl border border-white/5 bg-white/[0.03] p-3 transition hover:border-white/15 hover:bg-white/[0.07]"
-                          >
-                            <div className="relative aspect-square overflow-hidden rounded-lg bg-zinc-900">
-                              {track.thumb && (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  src={track.thumb}
-                                  alt={track.title}
-                                  className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                                />
-                              )}
-                              <div className="absolute bottom-2 right-2 flex h-9 w-9 items-center justify-center rounded-full bg-red-500 text-white opacity-0 shadow-lg transition group-hover:opacity-100">
-                                <Play className="h-4 w-4 fill-current" />
-                              </div>
-                            </div>
-                            <p className="mt-2.5 truncate text-sm font-medium text-zinc-100">
-                              {track.title}
-                            </p>
-                            <p className="truncate text-xs text-zinc-400">{track.artist}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
+                    <ShelfCarousel
+                      key={shelf.title}
+                      shelf={shelf}
+                      onPlay={(track) => playTrack(track, shelf.tracks)}
+                    />
                   ))
                 )}
               </div>
             )}
 
+            {tab === "explore" && (
+              <div className="space-y-6 pt-2">
+                <h1 className="text-[24px] font-bold tracking-tight">Explore Moods</h1>
+                <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-5">
+                  {MOODS.map((mood) => (
+                    <button
+                      key={mood}
+                      onClick={() => handleMoodClick(mood)}
+                      className="apple-glass-surface rounded-2xl px-4 py-5 text-left text-[14px] font-semibold text-white transition hover:scale-[1.02] hover:bg-white/[0.14]"
+                    >
+                      {mood}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === "library" && (
+              <div className="space-y-8 pt-2">
+                {selectedPlaylist ? (
+                  /* Playlist Detail View */
+                  <div className="space-y-6">
+                    <button
+                      onClick={() => setSelectedPlaylistId(null)}
+                      className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium text-white/85 transition hover:bg-white/15 hover:text-white"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      All Playlists
+                    </button>
+
+                    <div className="apple-glass-surface flex flex-wrap items-end justify-between gap-6 rounded-2xl p-6">
+                      <div className="flex items-center gap-5">
+                        <div className="flex h-28 w-28 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/10 shadow-xl ring-1 ring-white/15">
+                          {selectedPlaylist.tracks[0]?.thumb ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={highResThumb(selectedPlaylist.tracks[0].thumb, 400)}
+                              alt={selectedPlaylist.name}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <Music2 className="h-10 w-10 text-white/40" />
+                          )}
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+                            Playlist
+                          </p>
+                          <h1 className="mt-1 text-[28px] font-bold tracking-tight text-white">
+                            {selectedPlaylist.name}
+                          </h1>
+                          <p className="mt-1 text-[13px] text-white/60">
+                            {selectedPlaylist.tracks.length}{" "}
+                            {selectedPlaylist.tracks.length === 1 ? "song" : "songs"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        {selectedPlaylist.tracks.length > 0 && (
+                          <button
+                            onClick={() =>
+                              playTrack(selectedPlaylist.tracks[0], selectedPlaylist.tracks)
+                            }
+                            className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2 text-[13px] font-semibold text-black shadow-lg transition hover:scale-105"
+                          >
+                            <Play className="h-4 w-4 fill-current" />
+                            Play
+                          </button>
+                        )}
+                        <button
+                          onClick={() => deletePlaylist(selectedPlaylist.id)}
+                          className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-medium text-red-300 transition hover:bg-red-500/20"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedPlaylist.tracks.length === 0 ? (
+                      <div className="apple-glass-surface rounded-2xl p-8 text-center text-[13px] text-white/60">
+                        This playlist is empty. Click the{" "}
+                        <ListPlus className="mx-1 inline h-4 w-4 text-white" /> button next to
+                        any song to add it here.
+                      </div>
+                    ) : (
+                      <TrackList
+                        tracks={selectedPlaylist.tracks}
+                        currentId={currentTrack?.id}
+                        isPlaying={isPlaying}
+                        isLiked={isLiked}
+                        onPlay={(t) => playTrack(t, selectedPlaylist.tracks)}
+                        onLike={toggleLike}
+                        onAddToPlaylist={(t) => setPlaylistPickerTrack(t)}
+                        onQueue={addToQueue}
+                        onRemove={(t) => toggleTrackInPlaylist(selectedPlaylist.id, t)}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  /* Library Overview: Playlists + Liked Songs */
+                  <>
+                    <section>
+                      <div className="mb-4 flex items-center justify-between">
+                        <h1 className="text-[24px] font-bold tracking-tight">Playlists</h1>
+                        <button
+                          onClick={() => setNewPlaylistOpen((o) => !o)}
+                          className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium text-white transition hover:bg-white/[0.16]"
+                        >
+                          <FolderPlus className="h-3.5 w-3.5" />
+                          New Playlist
+                        </button>
+                      </div>
+
+                      {newPlaylistOpen && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            createPlaylist(newPlaylistName);
+                            setNewPlaylistName("");
+                            setNewPlaylistOpen(false);
+                          }}
+                          className="apple-glass-surface mb-5 flex items-center gap-2.5 rounded-2xl p-3"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={newPlaylistName}
+                            onChange={(e) => setNewPlaylistName(e.target.value)}
+                            placeholder="Playlist name..."
+                            className="flex-1 bg-transparent px-2 text-[13px] text-white placeholder-white/45 outline-none"
+                          />
+                          <button
+                            type="submit"
+                            className="rounded-full bg-white px-4 py-1.5 text-[12px] font-semibold text-black transition hover:opacity-90"
+                          >
+                            Create
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNewPlaylistOpen(false)}
+                            className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </form>
+                      )}
+
+                      {playlists.length === 0 ? (
+                        <div className="apple-glass-surface rounded-2xl p-7 text-center text-[13px] text-white/60">
+                          No playlists yet. Click <strong>New Playlist</strong> above or use{" "}
+                          <ListPlus className="mx-1 inline h-4 w-4 text-white" /> next to any
+                          song.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                          {playlists.map((pl) => (
+                            <div
+                              key={pl.id}
+                              onClick={() => setSelectedPlaylistId(pl.id)}
+                              className="apple-glass-surface group cursor-pointer rounded-2xl p-3 transition hover:scale-[1.02]"
+                            >
+                              <div className="relative aspect-square overflow-hidden rounded-xl bg-white/[0.06] ring-1 ring-white/10">
+                                {pl.tracks[0]?.thumb ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    src={highResThumb(pl.tracks[0].thumb, 400)}
+                                    alt={pl.name}
+                                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                                  />
+                                ) : (
+                                  <div className="flex h-full w-full items-center justify-center">
+                                    <Music2 className="h-10 w-10 text-white/30" />
+                                  </div>
+                                )}
+                                {pl.tracks.length > 0 && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      playTrack(pl.tracks[0], pl.tracks);
+                                    }}
+                                    className="absolute bottom-2 right-2 flex h-9 w-9 items-center justify-center rounded-full bg-white text-black opacity-0 shadow-xl transition group-hover:opacity-100"
+                                    title="Play playlist"
+                                  >
+                                    <Play className="h-4 w-4 translate-x-0.5 fill-current" />
+                                  </button>
+                                )}
+                              </div>
+                              <p className="mt-2.5 truncate text-[13px] font-semibold text-white">
+                                {pl.name}
+                              </p>
+                              <p className="text-[11.5px] text-white/55">
+                                {pl.tracks.length}{" "}
+                                {pl.tracks.length === 1 ? "song" : "songs"}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    <section>
+                      <h2 className="mb-3 text-[20px] font-bold tracking-tight">
+                        Liked Songs
+                      </h2>
+                      {liked.length === 0 ? (
+                        <p className="text-[13px] text-white/55">
+                          Click the heart on any song to save it here.
+                        </p>
+                      ) : (
+                        <TrackList
+                          tracks={liked}
+                          currentId={currentTrack?.id}
+                          isPlaying={isPlaying}
+                          isLiked={isLiked}
+                          onPlay={(t) => playTrack(t, liked)}
+                          onLike={toggleLike}
+                          onAddToPlaylist={(t) => setPlaylistPickerTrack(t)}
+                          onQueue={addToQueue}
+                        />
+                      )}
+                    </section>
+                  </>
+                )}
+              </div>
+            )}
+
             {tab === "search" && (
-              <div>
-                <h2 className="mb-4 text-lg font-semibold">
+              <div className="pt-2">
+                <h1 className="mb-4 text-[24px] font-bold tracking-tight">
                   {query ? `Results for "${query}"` : "Search"}
-                </h2>
+                </h1>
                 {searching ? (
-                  <div className="flex h-48 items-center justify-center text-zinc-400">
+                  <div className="flex h-48 items-center justify-center text-white/60">
                     <Loader2 className="mr-2 h-5 w-5 animate-spin" />
                     Searching YouTube Music...
                   </div>
                 ) : searchResults.length === 0 ? (
-                  <p className="text-sm text-zinc-400">
-                    Type a song name or paste a YouTube link in the search bar and press Enter.
+                  <p className="text-[13px] text-white/55">
+                    Type a song, artist, or paste a YouTube link in the top search bar.
                   </p>
                 ) : (
                   <TrackList
@@ -528,94 +999,56 @@ export default function App() {
                     isLiked={isLiked}
                     onPlay={(t) => playTrack(t, searchResults)}
                     onLike={toggleLike}
+                    onAddToPlaylist={(t) => setPlaylistPickerTrack(t)}
                     onQueue={addToQueue}
                   />
                 )}
               </div>
             )}
 
-            {tab === "lyrics" && (
-              <div className="mx-auto max-w-2xl py-4">
-                {!currentTrack ? (
-                  <p className="text-center text-sm text-zinc-400">
-                    Play a song to view synced lyrics.
-                  </p>
-                ) : lyricsLoading ? (
-                  <div className="flex h-48 items-center justify-center text-zinc-400">
-                    <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                    Fetching lyrics...
-                  </div>
-                ) : parsedLyrics.length > 0 ? (
-                  <div className="space-y-4 py-8 text-center">
-                    {parsedLyrics.map((line, i) => {
-                      const active = i === activeLine;
-                      return (
-                        <p
-                          key={`${line.time}-${i}`}
-                          ref={active ? activeLyricRef : null}
-                          onClick={() => {
-                            if (audioRef.current) audioRef.current.currentTime = line.time;
-                          }}
-                          className={`cursor-pointer text-xl font-semibold transition-all duration-300 ${
-                            active
-                              ? "scale-105 text-white"
-                              : "text-zinc-500 hover:text-zinc-300"
-                          }`}
-                        >
-                          {line.text}
-                        </p>
-                      );
-                    })}
-                  </div>
-                ) : lyrics?.plain ? (
-                  <pre className="whitespace-pre-wrap text-center font-sans text-base leading-loose text-zinc-300">
-                    {lyrics.plain}
-                  </pre>
-                ) : (
-                  <p className="text-center text-sm text-zinc-400">
-                    No lyrics found for &ldquo;{currentTrack.title}&rdquo;.
-                  </p>
-                )}
-              </div>
-            )}
-
             {tab === "queue" && (
-              <div>
-                <h2 className="mb-4 text-lg font-semibold">Up Next</h2>
+              <div className="pt-2">
+                <h1 className="mb-4 text-[24px] font-bold tracking-tight">Up Next</h1>
                 {queue.length === 0 ? (
-                  <p className="text-sm text-zinc-400">Your queue is empty.</p>
+                  <p className="text-[13px] text-white/55">Your queue is empty.</p>
                 ) : (
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     {queue.map((t, idx) => (
                       <div
                         key={`${t.id}-${idx}`}
                         onClick={() => playAtIndex(idx)}
-                        className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 transition ${
+                        className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 transition ${
                           idx === currentIndex
-                            ? "bg-white/10 text-white"
-                            : "hover:bg-white/5 text-zinc-300"
+                            ? "apple-glass-surface text-white"
+                            : "text-white/80 hover:bg-white/[0.07]"
                         }`}
                       >
-                        <span className="w-6 text-center text-xs text-zinc-500">
+                        <span className="w-6 text-center text-xs text-white/45">
                           {idx === currentIndex && isPlaying ? "▶" : idx + 1}
                         </span>
                         {t.thumb && (
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={t.thumb} alt="" className="h-10 w-10 rounded object-cover" />
+                          <img
+                            src={highResThumb(t.thumb, 200)}
+                            alt=""
+                            className="h-10 w-10 rounded-md object-cover"
+                          />
                         )}
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium">{t.title}</p>
-                          <p className="truncate text-xs text-zinc-400">{t.artist}</p>
+                          <p className="truncate text-[13px] font-medium text-white">
+                            {t.title}
+                          </p>
+                          <p className="truncate text-[12px] text-white/55">{t.artist}</p>
                         </div>
-                        <span className="text-xs text-zinc-500">{t.duration ?? ""}</span>
+                        <span className="text-xs text-white/45">{t.duration ?? ""}</span>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             setQueue((prev) => prev.filter((_, i) => i !== idx));
                             if (idx < currentIndex) setCurrentIndex((c) => c - 1);
                           }}
-                          className="rounded p-1.5 text-zinc-500 hover:bg-white/10 hover:text-zinc-200"
-                          title="Remove from queue"
+                          className="rounded-lg p-1.5 text-white/40 hover:bg-white/10 hover:text-white"
+                          title="Remove"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -626,89 +1059,282 @@ export default function App() {
               </div>
             )}
 
-            {tab === "liked" && (
-              <div>
-                <h2 className="mb-4 text-lg font-semibold">Liked Songs</h2>
-                {liked.length === 0 ? (
-                  <p className="text-sm text-zinc-400">Songs you like will appear here.</p>
-                ) : (
-                  <TrackList
-                    tracks={liked}
-                    currentId={currentTrack?.id}
-                    isPlaying={isPlaying}
-                    isLiked={isLiked}
-                    onPlay={(t) => playTrack(t, liked)}
-                    onLike={toggleLike}
-                    onQueue={addToQueue}
-                  />
-                )}
+            {tab === "settings" && (
+              <div className="max-w-lg space-y-4 pt-2">
+                <h1 className="text-[24px] font-bold tracking-tight">Settings</h1>
+                <div className="apple-glass-surface rounded-2xl p-4">
+                  <label className="flex cursor-pointer items-center justify-between gap-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">SponsorBlock</p>
+                      <p className="text-[12px] text-white/60">
+                        Automatically skip non-music intros, skits, and sponsor segments.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={sponsorBlockEnabled}
+                      onChange={(e) => setSponsorBlockEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                </div>
               </div>
             )}
-          </div>
-        </main>
+          </main>
+        </div>
       </div>
 
-      {/* Bottom Player Bar */}
-      <footer className="relative z-20 flex h-20 shrink-0 items-center justify-between border-t border-white/10 bg-zinc-950/90 px-5 backdrop-blur-xl">
-        {/* Track Info */}
-        <div className="flex w-72 min-w-0 items-center gap-3">
-          {currentTrack ? (
-            <>
-              {currentTrack.thumb && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={currentTrack.thumb}
-                  alt={currentTrack.title}
-                  className="h-12 w-12 shrink-0 rounded-md object-cover shadow"
-                />
-              )}
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-white">{currentTrack.title}</p>
-                <p className="truncate text-xs text-zinc-400">{currentTrack.artist}</p>
-              </div>
-              <button
-                onClick={() => toggleLike(currentTrack)}
-                className={`rounded-full p-1.5 transition ${
-                  isLiked(currentTrack.id)
-                    ? "text-red-500"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-                title="Like"
-              >
-                <Heart
-                  className={`h-4 w-4 ${isLiked(currentTrack.id) ? "fill-current" : ""}`}
-                />
-              </button>
-            </>
-          ) : (
-            <p className="text-xs text-zinc-500">Nothing playing</p>
-          )}
-        </div>
+      {/* Now Playing Full-Window Apple Vibrancy Overlay */}
+      {nowPlayingOpen && (
+        <div className="apple-glass-sidebar absolute inset-x-0 bottom-0 top-0 z-50 flex flex-col pt-[env(safe-area-inset-top)] md:bottom-[68px] md:z-30 md:pt-0">
+          <div
+            data-tauri-drag-region
+            className="flex h-14 shrink-0 items-center justify-between px-4 md:px-6"
+          >
+            <button
+              onClick={() => setNowPlayingOpen(false)}
+              className="rounded-full p-2 text-white/75 transition hover:bg-white/10 hover:text-white"
+              title="Close Now Playing"
+            >
+              <ChevronDown className="h-5 w-5" />
+            </button>
+            <button
+              onClick={() => {
+                setNowPlayingOpen(false);
+                setTab("queue");
+              }}
+              className="rounded-full p-2 text-white/75 transition hover:bg-white/10 hover:text-white"
+              title="View Queue"
+            >
+              <MoreHorizontal className="h-5 w-5" />
+            </button>
+          </div>
 
-        {/* Playback Controls + Seekbar */}
-        <div className="flex max-w-xl flex-1 flex-col items-center gap-1.5 px-6">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => setShuffle((s) => !s)}
-              className={`rounded p-1 transition ${
-                shuffle ? "text-red-400" : "text-zinc-400 hover:text-white"
-              }`}
-              title="Shuffle"
+          <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-6 overflow-y-auto px-6 pb-6 md:grid-cols-2 md:gap-12 md:overflow-hidden md:px-12 md:pb-8">
+            {/* Left: Large High-Res Album Art + Title/Artist + Heart & Add-to-Playlist */}
+            <div className="flex flex-col items-center justify-center md:items-start">
+              {currentTrack ? (
+                <div className="w-full max-w-[300px] md:max-w-[380px]">
+                  <div className="aspect-square w-full overflow-hidden rounded-2xl bg-white/5 shadow-2xl ring-1 ring-white/20">
+                    {currentTrack.thumb ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={highResThumb(currentTrack.thumb, 1000)}
+                        alt={currentTrack.title}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center">
+                        <AppLogo className="h-24 w-24" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-4 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[18px] font-bold tracking-tight text-white md:text-[20px]">
+                        {currentTrack.title}
+                      </h2>
+                      <p className="truncate text-[14px] text-white/70 md:text-[15px]">
+                        {currentTrack.artist}
+                      </p>
+                    </div>
+                    <div className="mt-1 flex shrink-0 items-center gap-1">
+                      <button
+                        onClick={() => toggleLike(currentTrack)}
+                        className={`rounded-full p-1.5 transition ${
+                          isLiked(currentTrack.id)
+                            ? "text-white"
+                            : "text-white/50 hover:text-white"
+                        }`}
+                        title="Like"
+                      >
+                        <Heart
+                          className={`h-5 w-5 ${
+                            isLiked(currentTrack.id) ? "fill-current" : ""
+                          }`}
+                        />
+                      </button>
+                      <button
+                        onClick={() => setPlaylistPickerTrack(currentTrack)}
+                        className="rounded-full p-1.5 text-white/50 transition hover:bg-white/10 hover:text-white"
+                        title="Add to playlist"
+                      >
+                        <ListPlus className="h-5 w-5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Mobile-only full scrubber + transport inside Now Playing */}
+                  <div className="mt-5 space-y-3 md:hidden">
+                    <div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={duration || 100}
+                        step={0.1}
+                        value={Math.min(currentTime, duration || 100)}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value);
+                          setCurrentTime(val);
+                          if (audioRef.current) audioRef.current.currentTime = val;
+                        }}
+                        className="apple-slider w-full"
+                        aria-label="Seek"
+                      />
+                      <div className="mt-1 flex justify-between text-[11px] tabular-nums text-white/55">
+                        <span>{formatTime(currentTime)}</span>
+                        <span>{formatTime(duration)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between px-2">
+                      <button
+                        onClick={() => setShuffle((s) => !s)}
+                        className={`p-2 ${shuffle ? "text-white" : "text-white/45"}`}
+                      >
+                        <Shuffle className="h-4 w-4" />
+                      </button>
+                      <button onClick={handlePrev} className="p-2 text-white">
+                        <SkipBack className="h-6 w-6 fill-current" />
+                      </button>
+                      <button
+                        onClick={togglePlayPause}
+                        className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-black shadow-lg"
+                      >
+                        {isBuffering ? (
+                          <Loader2 className="h-5 w-5 animate-spin" />
+                        ) : isPlaying ? (
+                          <Pause className="h-5 w-5 fill-current" />
+                        ) : (
+                          <Play className="h-5 w-5 translate-x-0.5 fill-current" />
+                        )}
+                      </button>
+                      <button onClick={handleNext} className="p-2 text-white">
+                        <SkipForward className="h-6 w-6 fill-current" />
+                      </button>
+                      <button
+                        onClick={() =>
+                          setRepeat((r) => (r === "off" ? "all" : r === "all" ? "one" : "off"))
+                        }
+                        className={`p-2 ${repeat !== "off" ? "text-white" : "text-white/45"}`}
+                      >
+                        {repeat === "one" ? (
+                          <Repeat1 className="h-4 w-4" />
+                        ) : (
+                          <Repeat className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-white/50">No track playing</p>
+              )}
+            </div>
+
+            {/* Right: Synced Lyrics */}
+            <div
+              className="h-[42vh] overflow-y-auto px-2 md:h-[72vh] md:px-4"
+              style={{
+                scrollbarWidth: "none",
+                maskImage:
+                  "linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)",
+                WebkitMaskImage:
+                  "linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)",
+              }}
             >
-              <Shuffle className="h-4 w-4" />
+              {!currentTrack ? null : lyricsLoading ? (
+                <div className="flex h-full items-center text-white/55">
+                  <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                  Loading lyrics...
+                </div>
+              ) : parsedLyrics.length > 0 ? (
+                <div className="space-y-6 py-24">
+                  {parsedLyrics.map((line, i) => {
+                    const active = i === activeLine;
+                    return (
+                      <p
+                        key={`${line.time}-${i}`}
+                        ref={active ? activeLyricRef : null}
+                        onClick={() => {
+                          if (audioRef.current) audioRef.current.currentTime = line.time;
+                        }}
+                        className={`origin-left cursor-pointer text-[28px] font-bold leading-snug tracking-tight transition-all duration-300 ${
+                          active
+                            ? "scale-[1.02] text-white drop-shadow-sm"
+                            : "text-white/30 blur-[0.4px] hover:text-white/65 hover:blur-0"
+                        }`}
+                      >
+                        {line.text}
+                      </p>
+                    );
+                  })}
+                </div>
+              ) : lyrics?.plain ? (
+                <pre className="whitespace-pre-wrap py-8 font-sans text-[19px] font-semibold leading-loose text-white/80">
+                  {lyrics.plain}
+                </pre>
+              ) : (
+                <div className="flex h-full items-center text-[15px] text-white/45">
+                  No synced lyrics found for this track.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Mini-Player + Bottom Tab Bar (Android / Phone) */}
+      <div className="relative z-30 flex flex-col md:hidden">
+        {currentTrack && (
+          <div
+            onClick={() => setNowPlayingOpen(true)}
+            className="apple-glass-surface mx-2 mb-1.5 flex items-center gap-3 rounded-2xl px-3 py-2"
+          >
+            {currentTrack.thumb ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={highResThumb(currentTrack.thumb, 200)}
+                alt={currentTrack.title}
+                className="h-10 w-10 shrink-0 rounded-lg object-cover ring-1 ring-white/15"
+              />
+            ) : (
+              <AppLogo className="h-10 w-10 shrink-0" />
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-semibold text-white">
+                {currentTrack.title}
+              </p>
+              <p className="truncate text-[11.5px] text-white/60">
+                {currentTrack.artist}
+              </p>
+            </div>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleLike(currentTrack);
+              }}
+              className={`p-1.5 ${isLiked(currentTrack.id) ? "text-white" : "text-white/55"}`}
+              aria-label="Like"
+            >
+              <Heart className={`h-4 w-4 ${isLiked(currentTrack.id) ? "fill-current" : ""}`} />
             </button>
             <button
-              onClick={handlePrev}
-              className="rounded p-1 text-zinc-300 transition hover:text-white"
-              title="Previous"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPlaylistPickerTrack(currentTrack);
+              }}
+              className="p-1.5 text-white/60"
+              aria-label="Add to playlist"
             >
-              <SkipBack className="h-5 w-5 fill-current" />
+              <ListPlus className="h-4 w-4" />
             </button>
             <button
-              onClick={togglePlayPause}
-              disabled={!currentTrack}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-black transition hover:scale-105 disabled:opacity-40"
-              title={isPlaying ? "Pause" : "Play"}
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePlayPause();
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-black"
+              aria-label={isPlaying ? "Pause" : "Play"}
             >
               {isBuffering ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -718,84 +1344,455 @@ export default function App() {
                 <Play className="h-4 w-4 translate-x-0.5 fill-current" />
               )}
             </button>
-            <button
-              onClick={handleNext}
-              className="rounded p-1 text-zinc-300 transition hover:text-white"
-              title="Next"
-            >
-              <SkipForward className="h-5 w-5 fill-current" />
-            </button>
-            <button
-              onClick={() =>
-                setRepeat((r) => (r === "off" ? "all" : r === "all" ? "one" : "off"))
-              }
-              className={`rounded p-1 transition ${
-                repeat !== "off" ? "text-red-400" : "text-zinc-400 hover:text-white"
-              }`}
-              title={`Repeat: ${repeat}`}
-            >
-              {repeat === "one" ? (
-                <Repeat1 className="h-4 w-4" />
-              ) : (
-                <Repeat className="h-4 w-4" />
-              )}
-            </button>
           </div>
+        )}
 
-          <div className="flex w-full items-center gap-2.5 text-xs text-zinc-400">
-            <span className="w-10 text-right tabular-nums">{formatTime(currentTime)}</span>
-            <input
-              type="range"
-              min={0}
-              max={duration || 100}
-              step={0.1}
-              value={Math.min(currentTime, duration || 100)}
-              onChange={(e) => {
-                const val = parseFloat(e.target.value);
-                setCurrentTime(val);
-                if (audioRef.current) audioRef.current.currentTime = val;
-              }}
-              className="h-1 flex-1 cursor-pointer accent-red-500"
+        <nav className="apple-glass-bar flex h-14 items-center justify-around px-2 pb-[env(safe-area-inset-bottom)]">
+          {(
+            [
+              { id: "home", label: "Home", icon: Home },
+              { id: "explore", label: "Explore", icon: Compass },
+              { id: "library", label: "Library", icon: Library },
+              { id: "queue", label: "Queue", icon: ListMusic },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                onClick={() => {
+                  setNowPlayingOpen(false);
+                  if (id === "library") setSelectedPlaylistId(null);
+                  setTab(id);
+                }}
+                className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-medium ${
+                  active ? "text-white" : "text-white/50"
+                }`}
+              >
+                <Icon className="h-5 w-5" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Bottom Apple-Grade Glassmorphic Player Bar (Desktop) */}
+      <footer className="apple-glass-bar relative z-40 hidden h-[68px] shrink-0 items-center justify-between px-5 md:flex">
+        {/* Top-edge full-width seekbar */}
+        <div className="group/seek absolute inset-x-0 -top-[2px] h-[5px] cursor-pointer">
+          <div className="h-[2px] w-full bg-white/15 transition-all group-hover/seek:h-[4px]">
+            <div
+              className="h-full bg-white transition-[width] duration-100"
+              style={{ width: `${progressPct}%` }}
             />
-            <span className="w-10 tabular-nums">{formatTime(duration)}</span>
           </div>
-        </div>
-
-        {/* Volume */}
-        <div className="flex w-44 items-center justify-end gap-2">
-          <button
-            onClick={() => setMuted((m) => !m)}
-            className="rounded p-1 text-zinc-400 hover:text-white"
-            title={muted ? "Unmute" : "Mute"}
-          >
-            {muted || volume === 0 ? (
-              <VolumeX className="h-4 w-4" />
-            ) : (
-              <Volume2 className="h-4 w-4" />
-            )}
-          </button>
           <input
             type="range"
             min={0}
-            max={1}
-            step={0.01}
-            value={muted ? 0 : volume}
+            max={duration || 100}
+            step={0.1}
+            value={Math.min(currentTime, duration || 100)}
             onChange={(e) => {
-              setMuted(false);
-              setVolume(parseFloat(e.target.value));
+              const val = parseFloat(e.target.value);
+              setCurrentTime(val);
+              if (audioRef.current) audioRef.current.currentTime = val;
             }}
-            className="h-1 w-24 cursor-pointer accent-white"
+            className="absolute inset-0 h-3 w-full cursor-pointer opacity-0"
+            aria-label="Seek"
           />
+        </div>
+
+        {/* Left: Transport Controls */}
+        <div className="flex w-60 items-center gap-3">
+          <button
+            onClick={togglePlayPause}
+            disabled={!currentTrack}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-black shadow-lg transition hover:scale-105 disabled:opacity-40"
+            title={isPlaying ? "Pause" : "Play"}
+          >
+            {isBuffering ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : isPlaying ? (
+              <Pause className="h-4 w-4 fill-current" />
+            ) : (
+              <Play className="h-4 w-4 translate-x-0.5 fill-current" />
+            )}
+          </button>
+          <button
+            onClick={handlePrev}
+            className="rounded-full p-1.5 text-white/75 transition hover:text-white"
+            title="Previous"
+          >
+            <SkipBack className="h-4 w-4 fill-current" />
+          </button>
+          <button
+            onClick={handleNext}
+            className="rounded-full p-1.5 text-white/75 transition hover:text-white"
+            title="Next"
+          >
+            <SkipForward className="h-4 w-4 fill-current" />
+          </button>
+          <button
+            onClick={() =>
+              setRepeat((r) => (r === "off" ? "all" : r === "all" ? "one" : "off"))
+            }
+            className={`rounded-full p-1.5 transition ${
+              repeat !== "off" ? "text-white" : "text-white/45 hover:text-white"
+            }`}
+            title={`Repeat: ${repeat}`}
+          >
+            {repeat === "one" ? (
+              <Repeat1 className="h-4 w-4" />
+            ) : (
+              <Repeat className="h-4 w-4" />
+            )}
+          </button>
+          <button
+            onClick={() => setShuffle((s) => !s)}
+            className={`rounded-full p-1.5 transition ${
+              shuffle ? "text-white" : "text-white/45 hover:text-white"
+            }`}
+            title="Shuffle"
+          >
+            <Shuffle className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Center: Track Info + Heart + Add to Playlist */}
+        <div className="flex max-w-md items-center gap-2">
+          <div
+            onClick={() => currentTrack && setNowPlayingOpen((o) => !o)}
+            className={`flex min-w-0 items-center gap-3 rounded-xl px-2.5 py-1 transition ${
+              currentTrack ? "cursor-pointer hover:bg-white/[0.08]" : ""
+            }`}
+          >
+            {currentTrack ? (
+              <>
+                {currentTrack.thumb ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={highResThumb(currentTrack.thumb, 200)}
+                    alt={currentTrack.title}
+                    className="h-10 w-10 shrink-0 rounded-md object-cover ring-1 ring-white/20"
+                  />
+                ) : (
+                  <AppLogo className="h-10 w-10 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <p className="truncate text-[13px] font-semibold text-white">
+                    {currentTrack.title}
+                  </p>
+                  <p className="truncate text-[12px] text-white/60">
+                    {currentTrack.artist}
+                  </p>
+                </div>
+              </>
+            ) : (
+              <span className="text-[12px] text-white/45">Select a song to play</span>
+            )}
+          </div>
+
+          {currentTrack && (
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                onClick={() => toggleLike(currentTrack)}
+                className={`rounded-full p-1.5 transition hover:bg-white/10 ${
+                  isLiked(currentTrack.id)
+                    ? "text-white"
+                    : "text-white/50 hover:text-white"
+                }`}
+                title="Like"
+              >
+                <Heart
+                  className={`h-4 w-4 ${isLiked(currentTrack.id) ? "fill-current" : ""}`}
+                />
+              </button>
+              <button
+                onClick={() => setPlaylistPickerTrack(currentTrack)}
+                className="rounded-full p-1.5 text-white/50 transition hover:bg-white/10 hover:text-white"
+                title="Add to playlist"
+              >
+                <ListPlus className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Time, Volume, Lyrics, Queue */}
+        <div className="flex w-72 items-center justify-end gap-3">
+          <span className="text-[11px] tabular-nums text-white/60">
+            {formatTime(currentTime)} / {formatTime(duration)}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setMuted((m) => !m)}
+              className="rounded p-1 text-white/70 hover:text-white"
+              title={muted ? "Unmute" : "Mute"}
+            >
+              {muted || volume === 0 ? (
+                <VolumeX className="h-4 w-4" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={muted ? 0 : volume}
+              onChange={(e) => {
+                setMuted(false);
+                setVolume(parseFloat(e.target.value));
+              }}
+              className="apple-slider w-16"
+              aria-label="Volume"
+            />
+          </div>
+          <button
+            onClick={() => setNowPlayingOpen((o) => !o)}
+            className={`rounded-lg p-1.5 transition ${
+              nowPlayingOpen
+                ? "apple-glass-pill text-white"
+                : "text-white/65 hover:bg-white/10 hover:text-white"
+            }`}
+            title="Lyrics & Now Playing"
+          >
+            <Mic2 className="h-4 w-4" />
+          </button>
+          <button
+            onClick={() => {
+              setNowPlayingOpen(false);
+              setTab((t) => (t === "queue" ? "home" : "queue"));
+            }}
+            className={`rounded-lg p-1.5 transition ${
+              !nowPlayingOpen && tab === "queue"
+                ? "apple-glass-pill text-white"
+                : "text-white/65 hover:bg-white/10 hover:text-white"
+            }`}
+            title="Queue"
+          >
+            <ListMusic className="h-4 w-4" />
+          </button>
         </div>
       </footer>
 
-      {/* Toast */}
+      {/* Mobile / Android Bottom Navigation Bar */}
+      <nav className="apple-glass-bar relative z-40 flex items-center justify-around border-t border-white/[0.08] px-2 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:hidden">
+        {(
+          [
+            { id: "home", label: "Home", icon: Home },
+            { id: "explore", label: "Explore", icon: Compass },
+            { id: "library", label: "Library", icon: Library },
+            { id: "queue", label: "Queue", icon: ListMusic },
+            { id: "settings", label: "Settings", icon: Settings },
+          ] as const
+        ).map(({ id, label, icon: Icon }) => {
+          const active = !nowPlayingOpen && tab === id;
+          return (
+            <button
+              key={id}
+              onClick={() => {
+                setNowPlayingOpen(false);
+                if (id === "library") setSelectedPlaylistId(null);
+                setTab(id);
+              }}
+              className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-medium transition ${
+                active ? "text-white" : "text-white/50"
+              }`}
+            >
+              <Icon className="h-5 w-5" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Add-to-Playlist Apple Glass Modal */}
+      {playlistPickerTrack && (
+        <div
+          onClick={() => {
+            setPlaylistPickerTrack(null);
+            setPickerNewName("");
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="apple-glass-modal w-full max-w-sm rounded-3xl p-5"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-[16px] font-semibold text-white">Add to Playlist</h3>
+              <button
+                onClick={() => {
+                  setPlaylistPickerTrack(null);
+                  setPickerNewName("");
+                }}
+                className="rounded-full p-1 text-white/55 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-4 flex items-center gap-3 rounded-2xl bg-white/[0.06] p-2.5 ring-1 ring-white/10">
+              {playlistPickerTrack.thumb && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={highResThumb(playlistPickerTrack.thumb, 200)}
+                  alt=""
+                  className="h-10 w-10 rounded-lg object-cover"
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-semibold text-white">
+                  {playlistPickerTrack.title}
+                </p>
+                <p className="truncate text-[11.5px] text-white/55">
+                  {playlistPickerTrack.artist}
+                </p>
+              </div>
+            </div>
+
+            {/* Existing Playlists */}
+            <div className="mb-4 max-h-48 space-y-1.5 overflow-y-auto">
+              {playlists.length === 0 ? (
+                <p className="py-2 text-center text-[12px] text-white/45">
+                  No playlists yet — create one below.
+                </p>
+              ) : (
+                playlists.map((pl) => {
+                  const has = pl.tracks.some((t) => t.id === playlistPickerTrack.id);
+                  return (
+                    <button
+                      key={pl.id}
+                      onClick={() => toggleTrackInPlaylist(pl.id, playlistPickerTrack)}
+                      className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-[13px] transition ${
+                        has
+                          ? "bg-white/15 font-medium text-white ring-1 ring-white/20"
+                          : "bg-white/[0.05] text-white/80 hover:bg-white/[0.11]"
+                      }`}
+                    >
+                      <span className="truncate">{pl.name}</span>
+                      <span className="flex items-center gap-2 text-[11px] text-white/50">
+                        {pl.tracks.length}
+                        {has && <Check className="h-4 w-4 text-white" />}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Create New Playlist & Add */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!pickerNewName.trim()) return;
+                createPlaylist(pickerNewName, playlistPickerTrack);
+                setPickerNewName("");
+                setPlaylistPickerTrack(null);
+              }}
+              className="flex items-center gap-2 border-t border-white/10 pt-3.5"
+            >
+              <input
+                type="text"
+                value={pickerNewName}
+                onChange={(e) => setPickerNewName(e.target.value)}
+                placeholder="New playlist name..."
+                className="apple-glass-pill flex-1 rounded-full px-3.5 py-1.5 text-[12.5px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
+              />
+              <button
+                type="submit"
+                disabled={!pickerNewName.trim()}
+                className="rounded-full bg-white px-4 py-1.5 text-[12px] font-semibold text-black transition hover:opacity-90 disabled:opacity-40"
+              >
+                Create
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Spotify-style Bottom-Center Prompt Box */}
       {toast && (
-        <div className="pointer-events-none fixed bottom-24 right-6 z-50 rounded-lg border border-white/10 bg-zinc-900/95 px-4 py-2 text-xs text-zinc-200 shadow-xl backdrop-blur">
-          {toast}
+        <div className="apple-glass-pill pointer-events-none fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-medium text-white shadow-2xl">
+          <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>{toast}</span>
         </div>
       )}
     </div>
+  );
+}
+
+function ShelfCarousel({
+  shelf,
+  onPlay,
+}: {
+  shelf: Shelf;
+  onPlay: (t: Track) => void;
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+
+  const scroll = (dir: -1 | 1) => {
+    if (!scrollerRef.current) return;
+    scrollerRef.current.scrollBy({ left: dir * 480, behavior: "smooth" });
+  };
+
+  return (
+    <section>
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-[20px] font-bold tracking-tight text-white">{shelf.title}</h2>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => scroll(-1)}
+            className="rounded-full p-1 text-white/55 transition hover:bg-white/10 hover:text-white"
+            aria-label="Scroll left"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <button
+            onClick={() => scroll(1)}
+            className="rounded-full p-1 text-white/55 transition hover:bg-white/10 hover:text-white"
+            aria-label="Scroll right"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={scrollerRef}
+        className="flex gap-4 overflow-x-auto pb-2"
+        style={{ scrollbarWidth: "none" }}
+      >
+        {shelf.tracks.map((track) => (
+          <div
+            key={track.id}
+            onClick={() => onPlay(track)}
+            className="group w-40 shrink-0 cursor-pointer"
+          >
+            <div className="apple-glass-surface relative aspect-square overflow-hidden rounded-2xl">
+              {track.thumb && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={highResThumb(track.thumb, 400)}
+                  alt={track.title}
+                  className="h-full w-full object-cover transition duration-300 group-hover:scale-105 group-hover:brightness-75"
+                />
+              )}
+              <div className="absolute bottom-2.5 right-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-white text-black opacity-0 shadow-xl transition duration-200 group-hover:opacity-100">
+                <Play className="h-4 w-4 translate-x-0.5 fill-current" />
+              </div>
+            </div>
+            <p className="mt-2 truncate text-[13px] font-semibold text-white">
+              {track.title}
+            </p>
+            <p className="truncate text-[12px] text-white/55">{track.artist}</p>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -806,7 +1803,9 @@ function TrackList({
   isLiked,
   onPlay,
   onLike,
+  onAddToPlaylist,
   onQueue,
+  onRemove,
 }: {
   tracks: Track[];
   currentId?: string;
@@ -814,24 +1813,32 @@ function TrackList({
   isLiked: (id: string) => boolean;
   onPlay: (t: Track) => void;
   onLike: (t: Track) => void;
+  onAddToPlaylist: (t: Track) => void;
   onQueue: (t: Track) => void;
+  onRemove?: (t: Track) => void;
 }) {
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       {tracks.map((track) => {
         const active = track.id === currentId;
         return (
           <div
             key={track.id}
             onClick={() => onPlay(track)}
-            className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 transition ${
-              active ? "bg-white/10 text-white" : "hover:bg-white/5 text-zinc-200"
+            className={`group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 transition ${
+              active
+                ? "apple-glass-surface text-white"
+                : "text-white/85 hover:bg-white/[0.08]"
             }`}
           >
-            <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded bg-zinc-900">
+            <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white/5 ring-1 ring-white/15">
               {track.thumb && (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={track.thumb} alt="" className="h-full w-full object-cover" />
+                <img
+                  src={highResThumb(track.thumb, 200)}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
               )}
               <div
                 className={`absolute inset-0 flex items-center justify-center bg-black/50 transition ${
@@ -839,28 +1846,30 @@ function TrackList({
                 }`}
               >
                 {active && isPlaying ? (
-                  <Pause className="h-4 w-4 fill-current" />
+                  <Pause className="h-4 w-4 fill-current text-white" />
                 ) : (
-                  <Play className="h-4 w-4 fill-current" />
+                  <Play className="h-4 w-4 translate-x-0.5 fill-current text-white" />
                 )}
               </div>
             </div>
             <div className="min-w-0 flex-1">
-              <p className={`truncate text-sm font-medium ${active ? "text-red-400" : ""}`}>
+              <p className="truncate text-[13px] font-semibold text-white">
                 {track.title}
               </p>
-              <p className="truncate text-xs text-zinc-400">
+              <p className="truncate text-[12px] text-white/55">
                 {track.artist}
                 {track.album ? ` • ${track.album}` : ""}
               </p>
             </div>
-            <span className="text-xs text-zinc-500">{track.duration ?? ""}</span>
+            <span className="text-[12px] tabular-nums text-white/45">
+              {track.duration ?? ""}
+            </span>
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 onQueue(track);
               }}
-              className="rounded p-1.5 text-zinc-400 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
+              className="rounded-lg p-1.5 text-white/45 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
               title="Add to queue"
             >
               <Plus className="h-4 w-4" />
@@ -870,15 +1879,37 @@ function TrackList({
                 e.stopPropagation();
                 onLike(track);
               }}
-              className={`rounded p-1.5 transition ${
+              className={`rounded-lg p-1.5 transition ${
                 isLiked(track.id)
-                  ? "text-red-500 opacity-100"
-                  : "text-zinc-400 opacity-0 hover:text-white group-hover:opacity-100"
+                  ? "text-white opacity-100"
+                  : "text-white/55 opacity-100 md:opacity-0 md:hover:text-white md:group-hover:opacity-100"
               }`}
               title="Like"
             >
               <Heart className={`h-4 w-4 ${isLiked(track.id) ? "fill-current" : ""}`} />
             </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onAddToPlaylist(track);
+              }}
+              className="rounded-lg p-1.5 text-white/55 opacity-100 transition hover:bg-white/10 hover:text-white md:opacity-0 md:group-hover:opacity-100"
+              title="Add to playlist"
+            >
+              <ListPlus className="h-4 w-4" />
+            </button>
+            {onRemove && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemove(track);
+                }}
+                className="rounded-lg p-1.5 text-white/45 opacity-0 transition hover:bg-red-500/20 hover:text-red-300 group-hover:opacity-100"
+                title="Remove from playlist"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
           </div>
         );
       })}

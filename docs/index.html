@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Music — Ad-Free Desktop & Android Client</title>
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+      background: #080b14;
+      color: #f5f5f7;
+      min-height: 100vh;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    .ambient {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 15% 80%, rgba(210, 92, 52, 0.45), transparent 50%),
+        radial-gradient(circle at 85% 20%, rgba(42, 108, 224, 0.52), transparent 52%),
+        radial-gradient(circle at 50% 45%, rgba(168, 85, 247, 0.2), transparent 60%),
+        linear-gradient(135deg, #090e1c 0%, #101b36 50%, #1d1218 100%);
+    }
+    .container {
+      position: relative;
+      z-index: 1;
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 48px 24px 80px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 64px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .glass-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 500;
+      color: #fff;
+      text-decoration: none;
+      background: rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+      transition: background 0.2s, transform 0.2s;
+    }
+    .glass-pill:hover {
+      background: rgba(255, 255, 255, 0.16);
+      transform: translateY(-1px);
+    }
+    .hero {
+      text-align: center;
+      margin-bottom: 56px;
+    }
+    .hero-logo {
+      width: 88px;
+      height: 88px;
+      margin: 0 auto 24px;
+      filter: drop-shadow(0 20px 40px rgba(0, 0, 0, 0.55));
+    }
+    h1 {
+      font-size: clamp(36px, 6vw, 56px);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.08;
+      margin-bottom: 16px;
+    }
+    .subtitle {
+      font-size: 18px;
+      color: rgba(255, 255, 255, 0.68);
+      max-width: 560px;
+      margin: 0 auto 32px;
+      line-height: 1.5;
+    }
+    .primary-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 28px;
+      border-radius: 999px;
+      background: #ffffff;
+      color: #0b0d14;
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+      box-shadow: 0 14px 35px rgba(0, 0, 0, 0.45);
+      transition: transform 0.2s, opacity 0.2s;
+    }
+    .primary-cta:hover {
+      transform: scale(1.03);
+      opacity: 0.95;
+    }
+    .version-note {
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: rgba(255, 255, 255, 0.45);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 18px;
+      margin-bottom: 48px;
+    }
+    .card {
+      padding: 24px;
+      border-radius: 22px;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.04));
+      backdrop-filter: blur(36px) saturate(180%);
+      -webkit-backdrop-filter: blur(36px) saturate(180%);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.2),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+        0 18px 40px rgba(0, 0, 0, 0.35);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+    }
+    .card h2 {
+      font-size: 18px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .card p {
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.6);
+      line-height: 1.45;
+    }
+    .dl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      transition: background 0.2s;
+    }
+    .dl-btn:hover {
+      background: rgba(255, 255, 255, 0.22);
+    }
+    .dl-btn.accent {
+      background: #fa2d48;
+      box-shadow: 0 8px 24px rgba(250, 45, 72, 0.35);
+    }
+    .dl-btn.accent:hover {
+      background: #ff3f58;
+    }
+    .steps {
+      padding: 24px 28px;
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+    }
+    .steps h3 {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+    .steps ol {
+      padding-left: 18px;
+      font-size: 13.5px;
+      color: rgba(255, 255, 255, 0.68);
+      line-height: 1.7;
+    }
+    footer {
+      text-align: center;
+      margin-top: 48px;
+      font-size: 12.5px;
+      color: rgba(255, 255, 255, 0.4);
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient"></div>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <svg width="32" height="32" viewBox="0 0 64 64" fill="none">
+          <defs>
+            <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#261220"/>
+              <stop offset="100%" stop-color="#0D0D12"/>
+            </linearGradient>
+            <radialGradient id="glow" cx="50%" cy="44%" r="52%">
+              <stop offset="0%" stop-color="#FA2D48" stop-opacity="0.6"/>
+              <stop offset="60%" stop-color="#A855F7" stop-opacity="0.2"/>
+              <stop offset="100%" stop-color="#0D0D12" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#FF8FA0"/>
+              <stop offset="100%" stop-color="#FA2D48"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)"/>
+          <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#glow)"/>
+          <rect x="2.5" y="2.5" width="59" height="59" rx="13.5" stroke="white" stroke-opacity="0.16"/>
+          <rect x="16" y="26" width="5.5" height="14" rx="2.75" fill="url(#bar)"/>
+          <rect x="24.5" y="19" width="5.5" height="28" rx="2.75" fill="white"/>
+          <rect x="33" y="14" width="5.5" height="38" rx="2.75" fill="white"/>
+          <rect x="41.5" y="22" width="5.5" height="22" rx="2.75" fill="url(#bar)"/>
+        </svg>
+        <span>Music</span>
+      </div>
+      <a class="glass-pill" href="https://github.com/Lostshayan/Music-app" target="_blank" rel="noreferrer">
+        GitHub Repo
+      </a>
+    </header>
+
+    <section class="hero">
+      <svg class="hero-logo" viewBox="0 0 64 64" fill="none">
+        <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)"/>
+        <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#glow)"/>
+        <rect x="2.5" y="2.5" width="59" height="59" rx="13.5" stroke="white" stroke-opacity="0.18"/>
+        <rect x="16" y="26" width="5.5" height="14" rx="2.75" fill="url(#bar)"/>
+        <rect x="24.5" y="19" width="5.5" height="28" rx="2.75" fill="white"/>
+        <rect x="33" y="14" width="5.5" height="38" rx="2.75" fill="white"/>
+        <rect x="41.5" y="22" width="5.5" height="22" rx="2.75" fill="url(#bar)"/>
+      </svg>
+      <h1>Music, without ads.</h1>
+      <p class="subtitle">
+        A fast, glassmorphic YouTube Music client with synced lyrics, SponsorBlock, and custom playlists — built for Desktop and Android.
+      </p>
+      <a id="primary-dl" class="primary-cta" href="https://github.com/Lostshayan/Music-app/releases/latest">
+        Download Latest Release
+      </a>
+      <p id="version-label" class="version-note">Fetching latest release...</p>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <div>
+          <h2>Android</h2>
+          <p>Optimized mobile layout with mini-player, bottom tabs, and swipe-friendly Now Playing. ARM64 APK.</p>
+        </div>
+        <a id="dl-android" class="dl-btn accent" href="https://github.com/Lostshayan/Music-app/releases/latest">
+          Download .apk
+        </a>
+      </div>
+
+      <div class="card">
+        <div>
+          <h2>macOS</h2>
+          <p>Native Apple Silicon app bundle with translucent vibrancy and media key controls.</p>
+        </div>
+        <a id="dl-macos" class="dl-btn" href="https://github.com/Lostshayan/Music-app/releases/latest">
+          Download .dmg
+        </a>
+      </div>
+
+      <div class="card">
+        <div>
+          <h2>Windows</h2>
+          <p>Lightweight native WebView2 desktop installer. No Electron bloat.</p>
+        </div>
+        <a id="dl-windows" class="dl-btn" href="https://github.com/Lostshayan/Music-app/releases/latest">
+          Download .exe
+        </a>
+      </div>
+
+      <div class="card">
+        <div>
+          <h2>Linux</h2>
+          <p>AppImage &amp; Debian package for x86_64 desktops.</p>
+        </div>
+        <a id="dl-linux" class="dl-btn" href="https://github.com/Lostshayan/Music-app/releases/latest">
+          Download .AppImage
+        </a>
+      </div>
+    </section>
+
+    <section class="steps">
+      <h3>Installing on Android (.apk) &amp; macOS</h3>
+      <ol>
+        <li><strong>Android:</strong> Tap <em>Download .apk</em>, open the file, and allow <em>Install unknown apps</em> if prompted.</li>
+        <li><strong>macOS:</strong> Drag <strong>Music.app</strong> to Applications. If Gatekeeper warns on first launch, right-click &rarr; <strong>Open</strong>.</li>
+      </ol>
+    </section>
+
+    <footer>
+      Built with Tauri v2, Rust &amp; Next.js &middot; <a href="https://github.com/Lostshayan/Music-app/releases" style="color:inherit;">All Releases</a>
+    </footer>
+  </div>
+
+  <script>
+    (async () => {
+      const fallback = "https://github.com/Lostshayan/Music-app/releases/latest";
+      const ua = navigator.userAgent.toLowerCase();
+      const primary = document.getElementById("primary-dl");
+      const label = document.getElementById("version-label");
+
+      let os = "desktop";
+      if (ua.includes("android")) os = "android";
+      else if (ua.includes("mac")) os = "macos";
+      else if (ua.includes("win")) os = "windows";
+      else if (ua.includes("linux")) os = "linux";
+
+      const osNames = {
+        android: "Download for Android (.apk)",
+        macos: "Download for macOS (.dmg)",
+        windows: "Download for Windows (.exe)",
+        linux: "Download for Linux (.AppImage)",
+        desktop: "Download Latest Release",
+      };
+      primary.textContent = osNames[os];
+
+      try {
+        const res = await fetch("https://api.github.com/repos/Lostshayan/Music-app/releases/latest");
+        if (!res.ok) throw new Error("No release yet");
+        const rel = await res.json();
+        label.textContent = `Latest version: ${rel.tag_name}`;
+
+        const assets = rel.assets || [];
+        const findAsset = (exts) =>
+          assets.find((a) => exts.some((ext) => a.name.toLowerCase().endsWith(ext)))?.browser_download_url || fallback;
+
+        const urls = {
+          android: findAsset([".apk"]),
+          macos: findAsset([".dmg"]),
+          windows: findAsset([".exe", ".msi"]),
+          linux: findAsset([".appimage", ".deb"]),
+        };
+
+        document.getElementById("dl-android").href = urls.android;
+        document.getElementById("dl-macos").href = urls.macos;
+        document.getElementById("dl-windows").href = urls.windows;
+        document.getElementById("dl-linux").href = urls.linux;
+        if (urls[os]) primary.href = urls[os];
+      } catch {
+        label.textContent = "Push a v* tag (e.g. v0.1.0) on GitHub to trigger the first release build.";
+      }
+    })();
+  </script>
+</body>
+</html>
