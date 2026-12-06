@@ -33,3 +33,10 @@ pub struct LyricsResult {
     pub synced: Option<String>,
     pub plain: Option<String>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchSuggestions {
+    pub suggestions: Vec<String>,
+    pub hits: Vec<Track>,
+}

@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::model::{LyricsResult, Shelf, SponsorSegment, Track};
+use crate::model::{LyricsResult, SearchSuggestions, Shelf, SponsorSegment, Track};
 
 const WEB_REMIX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const WEB_REMIX_VER: &str = "1.20260707.12.00";
@@ -72,6 +72,39 @@ pub async fn search_songs(http: &reqwest::Client, query: &str) -> anyhow::Result
         }
     }
     Ok(tracks)
+}
+
+pub async fn search_suggestions(
+    http: &reqwest::Client,
+    input: &str,
+) -> anyhow::Result<SearchSuggestions> {
+    let resp = ytm_post(
+        http,
+        "music/get_search_suggestions",
+        json!({ "input": input }),
+    )
+    .await?;
+
+    let mut suggestions = Vec::new();
+    if let Some(items) = resp["contents"][0]["searchSuggestionsSectionRenderer"]["contents"].as_array() {
+        for item in items {
+            let text = runs_text(&item["searchSuggestionRenderer"]["suggestion"]);
+            if !text.is_empty() {
+                suggestions.push(text);
+            }
+        }
+    }
+
+    let mut hits = Vec::new();
+    if let Some(items) = resp["contents"][1]["searchSuggestionsSectionRenderer"]["contents"].as_array() {
+        for item in items {
+            if let Some(t) = parse_list_item(&item["musicResponsiveListItemRenderer"]) {
+                hits.push(t);
+            }
+        }
+    }
+
+    Ok(SearchSuggestions { suggestions, hits })
 }
 
 pub async fn home_feed(http: &reqwest::Client) -> anyhow::Result<Vec<Shelf>> {
