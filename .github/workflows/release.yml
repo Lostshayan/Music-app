@@ -72,7 +72,7 @@ jobs:
           - platform: macos-latest
             args: "--target aarch64-apple-darwin"
           - platform: windows-latest
-            args: ""
+            args: "--bundles nsis"
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -85,21 +85,32 @@ jobs:
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
 
-      - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
       - run: npm install
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build Desktop App
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+        run: npx tauri build ${{ matrix.args }}
+
+      - name: Collect macOS Artifacts
+        if: matrix.platform == 'macos-latest'
+        run: |
+          DMG=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name "*.dmg" | head -n 1)
+          cp "$DMG" Music-macos-arm64.dmg
+
+      - name: Collect Windows Artifacts
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          Copy-Item $exe.FullName "Music-windows-x64-setup.exe"
+
+      - name: Upload Desktop Release
+        uses: softprops/action-gh-release@v2
         with:
-          tagName: ${{ github.ref_name == 'main' && 'latest' || github.ref_name }}
-          releaseName: "Music ${{ github.ref_name }}"
-          releaseBody: "Ad-free YouTube Music client for Desktop and Android."
-          args: ${{ matrix.args }}
+          tag_name: ${{ github.ref_name == 'main' && 'latest' || github.ref_name }}
+          files: |
+            Music-macos-arm64.dmg
+            Music-windows-x64-setup.exe
+          fail_on_unmatched_files: false
