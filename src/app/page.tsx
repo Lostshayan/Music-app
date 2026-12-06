@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Compass,
   FolderPlus,
   Heart,
@@ -15,6 +16,7 @@ import {
   ListMusic,
   ListPlus,
   Loader2,
+  LogOut,
   Menu,
   Mic2,
   MoreHorizontal,
@@ -31,12 +33,15 @@ import {
   SkipBack,
   SkipForward,
   Trash2,
+  User as UserIcon,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
+import type { User } from "@supabase/supabase-js";
 import { AppLogo } from "@/components/AppLogo";
 import { activeLyricIndex, LyricLine, parseLrc } from "@/lib/lrc";
+import { supabase } from "@/lib/supabase";
 import {
   extractYouTubeId,
   fetchHomeFeed,
@@ -124,6 +129,13 @@ export default function App() {
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [pickerNewName, setPickerNewName] = useState("");
 
+  // Auth & Cloud Sync (Supabase)
+  const [user, setUser] = useState<User | null>(null);
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [authBusy, setAuthBusy] = useState(false);
+
   // Extras
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -186,14 +198,86 @@ export default function App() {
     loadHome();
   }, [loadHome]);
 
-  const savePlaylists = useCallback((next: Playlist[]) => {
-    setPlaylists(next);
-    try {
-      localStorage.setItem("ytm_next_playlists", JSON.stringify(next));
-    } catch {
-      // ignore
-    }
+  // Load & subscribe to Supabase Auth + per-user Cloud Library
+  useEffect(() => {
+    if (!supabase) return;
+    const client = supabase;
+
+    const loadCloudLibrary = async (u: User) => {
+      const { data, error } = await client
+        .from("user_library")
+        .select("playlists, liked")
+        .eq("user_id", u.id)
+        .maybeSingle();
+
+      if (error) return;
+      if (data) {
+        const cloudPlaylists = (data.playlists as Playlist[]) ?? [];
+        const cloudLiked = (data.liked as Track[]) ?? [];
+        setPlaylists(cloudPlaylists);
+        setLiked(cloudLiked);
+        try {
+          localStorage.setItem("ytm_next_playlists", JSON.stringify(cloudPlaylists));
+          localStorage.setItem("ytm_next_liked", JSON.stringify(cloudLiked));
+        } catch {
+          // ignore
+        }
+      } else {
+        // Seed new user's cloud row from current local library
+        const localPl = JSON.parse(localStorage.getItem("ytm_next_playlists") || "[]");
+        const localLk = JSON.parse(localStorage.getItem("ytm_next_liked") || "[]");
+        await client.from("user_library").upsert({
+          user_id: u.id,
+          playlists: localPl,
+          liked: localLk,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    };
+
+    client.auth.getSession().then(({ data }) => {
+      const u = data.session?.user ?? null;
+      setUser(u);
+      if (u) loadCloudLibrary(u);
+    });
+
+    const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
+      const u = session?.user ?? null;
+      setUser(u);
+      if (u) loadCloudLibrary(u);
+    });
+
+    return () => sub.subscription.unsubscribe();
   }, []);
+
+  const syncCloud = useCallback(
+    (nextPlaylists: Playlist[], nextLiked: Track[]) => {
+      if (!supabase || !user) return;
+      supabase
+        .from("user_library")
+        .upsert({
+          user_id: user.id,
+          playlists: nextPlaylists,
+          liked: nextLiked,
+          updated_at: new Date().toISOString(),
+        })
+        .then(() => {});
+    },
+    [user]
+  );
+
+  const savePlaylists = useCallback(
+    (next: Playlist[]) => {
+      setPlaylists(next);
+      try {
+        localStorage.setItem("ytm_next_playlists", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      syncCloud(next, liked);
+    },
+    [liked, syncCloud]
+  );
 
   const createPlaylist = useCallback(
     (name: string, initialTrack?: Track) => {
@@ -247,18 +331,22 @@ export default function App() {
     [playlists, savePlaylists, selectedPlaylistId, showToast]
   );
 
-  const toggleLike = useCallback((track: Track) => {
-    setLiked((prev) => {
-      const exists = prev.some((t) => t.id === track.id);
-      const next = exists ? prev.filter((t) => t.id !== track.id) : [track, ...prev];
-      try {
-        localStorage.setItem("ytm_next_liked", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
+  const toggleLike = useCallback(
+    (track: Track) => {
+      setLiked((prev) => {
+        const exists = prev.some((t) => t.id === track.id);
+        const next = exists ? prev.filter((t) => t.id !== track.id) : [track, ...prev];
+        try {
+          localStorage.setItem("ytm_next_liked", JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        syncCloud(playlists, next);
+        return next;
+      });
+    },
+    [playlists, syncCloud]
+  );
 
   const isLiked = useCallback(
     (id: string) => liked.some((t) => t.id === id),
@@ -695,8 +783,25 @@ export default function App() {
             </div>
           )}
 
-          {/* Bottom Settings */}
-          <div className="mt-auto pt-4">
+          {/* Bottom Account & Settings */}
+          <div className="mt-auto space-y-1 pt-4">
+            <button
+              onClick={() => {
+                setNowPlayingOpen(false);
+                setTab("settings");
+              }}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13px] font-medium transition ${
+                sidebarOpen ? "" : "justify-center px-0"
+              } text-white/60 hover:bg-white/[0.07] hover:text-white`}
+              title={user?.email ?? "Sign in"}
+            >
+              <UserIcon className="h-4 w-4 shrink-0" />
+              {sidebarOpen && (
+                <span className="truncate">
+                  {user ? user.email : "Sign in"}
+                </span>
+              )}
+            </button>
             <button
               onClick={() => {
                 setNowPlayingOpen(false);
@@ -1232,6 +1337,134 @@ export default function App() {
             {tab === "settings" && (
               <div className="max-w-lg space-y-4 pt-2">
                 <h1 className="text-[24px] font-bold tracking-tight">Settings</h1>
+
+                {/* Account & Cloud Sync */}
+                <div className="apple-glass-surface rounded-2xl p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Cloud className="h-4 w-4 text-white/75" />
+                      <p className="text-[14px] font-semibold text-white">
+                        Cloud Sync &amp; Account
+                      </p>
+                    </div>
+                    {user && (
+                      <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                        Synced
+                      </span>
+                    )}
+                  </div>
+
+                  {!supabase ? (
+                    <p className="text-[12px] leading-relaxed text-white/55">
+                      To enable per-user cloud sync for playlists and liked songs, add{" "}
+                      <code className="font-mono text-white/80">NEXT_PUBLIC_SUPABASE_URL</code>{" "}
+                      and{" "}
+                      <code className="font-mono text-white/80">
+                        NEXT_PUBLIC_SUPABASE_ANON_KEY
+                      </code>{" "}
+                      to <code className="font-mono text-white/80">.env.local</code> and run{" "}
+                      <code className="font-mono text-white/80">supabase/schema.sql</code>.
+                    </p>
+                  ) : user ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-[13px] font-medium text-white">
+                          {user.email}
+                        </p>
+                        <p className="text-[11.5px] text-white/55">
+                          Playlists and liked songs sync automatically across devices.
+                        </p>
+                      </div>
+                      <button
+                        onClick={async () => {
+                          await supabase?.auth.signOut();
+                          showToast("Signed out");
+                        }}
+                        className="apple-glass-pill inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-white/15"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        Sign out
+                      </button>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!supabase) return;
+                        setAuthBusy(true);
+                        try {
+                          const { error } =
+                            authMode === "signin"
+                              ? await supabase.auth.signInWithPassword({
+                                  email: authEmail,
+                                  password: authPassword,
+                                })
+                              : await supabase.auth.signUp({
+                                  email: authEmail,
+                                  password: authPassword,
+                                });
+                          if (error) throw error;
+                          showToast(
+                            authMode === "signin"
+                              ? "Signed in & synced"
+                              : "Account created!"
+                          );
+                          setAuthPassword("");
+                        } catch (err: unknown) {
+                          const msg =
+                            err instanceof Error ? err.message : "Authentication failed";
+                          showToast(msg);
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                      className="space-y-2.5"
+                    >
+                      <input
+                        type="email"
+                        required
+                        value={authEmail}
+                        onChange={(e) => setAuthEmail(e.target.value)}
+                        placeholder="Email address"
+                        className="apple-glass-pill w-full rounded-xl px-3.5 py-2 text-[13px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
+                      />
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={authPassword}
+                        onChange={(e) => setAuthPassword(e.target.value)}
+                        placeholder="Password (min 6 characters)"
+                        className="apple-glass-pill w-full rounded-xl px-3.5 py-2 text-[13px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
+                      />
+                      <div className="flex items-center justify-between pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAuthMode((m) => (m === "signin" ? "signup" : "signin"))
+                          }
+                          className="text-[12px] text-white/60 hover:text-white"
+                        >
+                          {authMode === "signin"
+                            ? "Need an account? Sign up"
+                            : "Already have an account? Sign in"}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={authBusy}
+                          className="rounded-full bg-white px-4 py-1.5 text-[12.5px] font-semibold text-black transition hover:opacity-90 disabled:opacity-50"
+                        >
+                          {authBusy
+                            ? "Please wait..."
+                            : authMode === "signin"
+                              ? "Sign in"
+                              : "Create account"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+
                 <div className="apple-glass-surface rounded-2xl p-4">
                   <label className="flex cursor-pointer items-center justify-between gap-4">
                     <div>
