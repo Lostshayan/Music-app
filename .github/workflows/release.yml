@@ -45,6 +45,7 @@ jobs:
       - name: Initialize & Build Release Android APK
         run: |
           npx tauri android init
+          sed -i 's/<application /<application android:usesCleartextTraffic="true" /' src-tauri/gen/android/app/src/main/AndroidManifest.xml
           npx tauri android build --apk --target aarch64
 
       - name: Align, Sign & Verify APK
