@@ -290,16 +290,6 @@
           Download .exe
         </a>
       </div>
-
-      <div class="card">
-        <div>
-          <h2>Linux</h2>
-          <p>AppImage &amp; Debian package for x86_64 desktops.</p>
-        </div>
-        <a id="dl-linux" class="dl-btn" href="https://github.com/Lostshayan/Music-app/releases/latest">
-          Download .AppImage
-        </a>
-      </div>
     </section>
 
     <section class="steps">
@@ -326,13 +316,11 @@
       if (ua.includes("android")) os = "android";
       else if (ua.includes("mac")) os = "macos";
       else if (ua.includes("win")) os = "windows";
-      else if (ua.includes("linux")) os = "linux";
 
       const osNames = {
         android: "Download for Android (.apk)",
         macos: "Download for macOS (.dmg)",
         windows: "Download for Windows (.exe)",
-        linux: "Download for Linux (.AppImage)",
         desktop: "Download Latest Release",
       };
       primary.textContent = osNames[os];
@@ -351,13 +339,11 @@
           android: findAsset([".apk"]),
           macos: findAsset([".dmg"]),
           windows: findAsset([".exe", ".msi"]),
-          linux: findAsset([".appimage", ".deb"]),
         };
 
         document.getElementById("dl-android").href = urls.android;
         document.getElementById("dl-macos").href = urls.macos;
         document.getElementById("dl-windows").href = urls.windows;
-        document.getElementById("dl-linux").href = urls.linux;
         if (urls[os]) primary.href = urls[os];
       } catch {
         label.textContent = "Push a v* tag (e.g. v0.1.0) on GitHub to trigger the first release build.";
