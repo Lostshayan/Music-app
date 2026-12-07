@@ -40,3 +40,10 @@ pub struct SearchSuggestions {
     pub suggestions: Vec<String>,
     pub hits: Vec<Track>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedPlaylist {
+    pub name: String,
+    pub tracks: Vec<Track>,
+}

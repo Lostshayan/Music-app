@@ -13,6 +13,7 @@ import {
   Heart,
   Home,
   Library,
+  Link2,
   ListMusic,
   ListPlus,
   Loader2,
@@ -56,6 +57,7 @@ import {
   getAudioBlobUrl,
   getStreamUrl,
   highResThumb,
+  importPlaylistLink,
   isAndroid,
   isTauri,
   LyricsResult,
@@ -133,6 +135,9 @@ export default function App() {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [importLinkOpen, setImportLinkOpen] = useState(false);
+  const [importUrl, setImportUrl] = useState("");
+  const [importingPlaylist, setImportingPlaylist] = useState(false);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [pickerNewName, setPickerNewName] = useState("");
 
@@ -1280,16 +1285,98 @@ export default function App() {
                   /* Library Overview: Playlists + Liked Songs */
                   <>
                     <section>
-                      <div className="mb-4 flex items-center justify-between">
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                         <h1 className="text-[24px] font-bold tracking-tight">Playlists</h1>
-                        <button
-                          onClick={() => setNewPlaylistOpen((o) => !o)}
-                          className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium text-white transition hover:bg-white/[0.16]"
-                        >
-                          <FolderPlus className="h-3.5 w-3.5" />
-                          New Playlist
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => {
+                              setImportLinkOpen((o) => !o);
+                              setNewPlaylistOpen(false);
+                            }}
+                            className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium text-white transition hover:bg-white/[0.16]"
+                          >
+                            <Link2 className="h-3.5 w-3.5" />
+                            Import Link
+                          </button>
+                          <button
+                            onClick={() => {
+                              setNewPlaylistOpen((o) => !o);
+                              setImportLinkOpen(false);
+                            }}
+                            className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium text-white transition hover:bg-white/[0.16]"
+                          >
+                            <FolderPlus className="h-3.5 w-3.5" />
+                            New Playlist
+                          </button>
+                        </div>
                       </div>
+
+                      {importLinkOpen && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const link = importUrl.trim();
+                            if (!link || importingPlaylist) return;
+                            if (!inTauri) {
+                              showToast("Playlist import requires the Music app.");
+                              return;
+                            }
+                            setImportingPlaylist(true);
+                            try {
+                              const imported = await importPlaylistLink(link);
+                              const created: Playlist = {
+                                id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                                name: imported.name,
+                                tracks: imported.tracks,
+                                createdAt: Date.now(),
+                              };
+                              savePlaylists([created, ...playlists]);
+                              setImportUrl("");
+                              setImportLinkOpen(false);
+                              showToast(
+                                `Imported "${imported.name}" (${imported.tracks.length} songs)`
+                              );
+                            } catch (err) {
+                              showToast(`Import failed: ${err}`);
+                            } finally {
+                              setImportingPlaylist(false);
+                            }
+                          }}
+                          className="apple-glass-surface mb-5 flex items-center gap-2.5 rounded-2xl p-3"
+                        >
+                          <Link2 className="ml-1 h-4 w-4 shrink-0 text-white/55" />
+                          <input
+                            type="url"
+                            autoFocus
+                            required
+                            value={importUrl}
+                            onChange={(e) => setImportUrl(e.target.value)}
+                            placeholder="Paste Spotify or YouTube Music playlist link..."
+                            className="min-w-0 flex-1 bg-transparent px-1 text-[13px] text-white placeholder-white/45 outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={importingPlaylist || !importUrl.trim()}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-[12px] font-semibold text-black transition hover:opacity-90 disabled:opacity-50"
+                          >
+                            {importingPlaylist ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Importing...
+                              </>
+                            ) : (
+                              "Import"
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setImportLinkOpen(false)}
+                            className="rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </form>
+                      )}
 
                       {newPlaylistOpen && (
                         <form

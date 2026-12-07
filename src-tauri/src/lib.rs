@@ -5,7 +5,7 @@ mod ytm;
 
 use tauri::State;
 
-use model::{LyricsResult, SearchSuggestions, Shelf, SponsorSegment, Track};
+use model::{ImportedPlaylist, LyricsResult, SearchSuggestions, Shelf, SponsorSegment, Track};
 use proxy::ProxyState;
 
 struct AppState {
@@ -92,6 +92,16 @@ async fn get_sponsorblock(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn import_playlist_link(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<ImportedPlaylist, String> {
+    ytm::import_playlist_link(&state.http, &url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let http = reqwest::Client::builder()
@@ -122,6 +132,7 @@ pub fn run() {
             prefetch_stream,
             get_lyrics,
             get_sponsorblock,
+            import_playlist_link,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

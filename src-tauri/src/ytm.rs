@@ -1,6 +1,9 @@
+use futures_util::stream::{self, StreamExt};
 use serde_json::{json, Value};
 
-use crate::model::{LyricsResult, SearchSuggestions, Shelf, SponsorSegment, Track};
+use crate::model::{
+    ImportedPlaylist, LyricsResult, SearchSuggestions, Shelf, SponsorSegment, Track,
+};
 
 const WEB_REMIX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const WEB_REMIX_VER: &str = "1.20260707.12.00";
@@ -272,6 +275,243 @@ pub async fn get_sponsorblock(
         .collect();
 
     Ok(segments)
+}
+
+pub async fn import_playlist_link(
+    http: &reqwest::Client,
+    raw_url: &str,
+) -> anyhow::Result<ImportedPlaylist> {
+    let input = raw_url.trim();
+    if let Some(sp_id) = extract_spotify_playlist_id(input) {
+        return import_spotify_playlist(http, &sp_id).await;
+    }
+    if let Some(yt_list) = extract_yt_list_id(input) {
+        return import_yt_playlist(http, &yt_list).await;
+    }
+    anyhow::bail!("Paste a valid Spotify or YouTube Music playlist URL")
+}
+
+fn extract_spotify_playlist_id(input: &str) -> Option<String> {
+    if let Some(rest) = input.strip_prefix("spotify:playlist:") {
+        let id = rest.split(['?', ':']).next()?.trim();
+        if !id.is_empty() {
+            return Some(id.to_owned());
+        }
+    }
+    let idx = input.find("open.spotify.com/")?;
+    let after = &input[idx + "open.spotify.com/".len()..];
+    let after = after.strip_prefix("embed/").unwrap_or(after);
+    let rest = after.strip_prefix("playlist/")?;
+    let id = rest.split(['?', '/', '#']).next()?.trim();
+    if id.is_empty() { None } else { Some(id.to_owned()) }
+}
+
+fn extract_yt_list_id(input: &str) -> Option<String> {
+    if let Some((_, query)) = input.split_once('?') {
+        for param in query.split('&') {
+            if let Some(val) = param.strip_prefix("list=") {
+                let id = val.split('#').next()?.trim();
+                if !id.is_empty() {
+                    return Some(id.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn import_spotify_playlist(
+    http: &reqwest::Client,
+    playlist_id: &str,
+) -> anyhow::Result<ImportedPlaylist> {
+    let html = http
+        .get(format!("https://open.spotify.com/embed/playlist/{playlist_id}"))
+        .header("User-Agent", WEB_REMIX_UA)
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+
+    let marker = "<script id=\"__NEXT_DATA__\" type=\"application/json\">";
+    let start = html
+        .find(marker)
+        .ok_or_else(|| anyhow::anyhow!("Could not read Spotify playlist (is it public?)"))?
+        + marker.len();
+    let end = html[start..]
+        .find("</script>")
+        .ok_or_else(|| anyhow::anyhow!("Malformed Spotify embed data"))?
+        + start;
+
+    let data: Value = serde_json::from_str(&html[start..end])?;
+    let entity = &data["props"]["pageProps"]["state"]["data"]["entity"];
+    let name = entity["name"]
+        .as_str()
+        .unwrap_or("Spotify Playlist")
+        .to_owned();
+
+    let items = entity["trackList"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("No tracks found in Spotify playlist"))?;
+
+    let queries: Vec<String> = items
+        .iter()
+        .take(50)
+        .filter_map(|t| {
+            let title = t["title"].as_str()?.trim();
+            let artist = t["subtitle"].as_str().unwrap_or("").trim();
+            if title.is_empty() {
+                None
+            } else if artist.is_empty() {
+                Some(title.to_owned())
+            } else {
+                Some(format!("{title} {artist}"))
+            }
+        })
+        .collect();
+
+    let mut tracks = Vec::new();
+    let results: Vec<Option<Track>> = stream::iter(queries.into_iter().map(|q| async move {
+        search_songs(http, &q)
+            .await
+            .ok()
+            .and_then(|v| v.into_iter().next())
+    }))
+    .buffered(6)
+    .collect()
+    .await;
+
+    for t in results.into_iter().flatten() {
+        if !tracks.iter().any(|existing: &Track| existing.id == t.id) {
+            tracks.push(t);
+        }
+    }
+
+    if tracks.is_empty() {
+        anyhow::bail!("Could not match any songs from this Spotify playlist");
+    }
+
+    Ok(ImportedPlaylist { name, tracks })
+}
+
+async fn import_yt_playlist(
+    http: &reqwest::Client,
+    list_id: &str,
+) -> anyhow::Result<ImportedPlaylist> {
+    let browse_id = if list_id.starts_with("VL") {
+        list_id.to_owned()
+    } else {
+        format!("VL{list_id}")
+    };
+
+    let resp = ytm_post(http, "browse", json!({ "browseId": browse_id })).await?;
+
+    let mut name = runs_text(&resp["header"]["musicDetailHeaderRenderer"]["title"]);
+    if name.is_empty() {
+        name = runs_text(&resp["header"]["musicResponsiveHeaderRenderer"]["title"]);
+    }
+    if name.is_empty() {
+        name = runs_text(
+            &resp["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]
+                ["content"]["sectionListRenderer"]["contents"][0]
+                ["musicResponsiveHeaderRenderer"]["title"],
+        );
+    }
+    if name.is_empty() {
+        name = "YouTube Playlist".to_owned();
+    }
+
+    let mut tracks = Vec::new();
+
+    // Two-column layout (modern WEB_REMIX playlists)
+    if let Some(sections) = resp["contents"]["twoColumnBrowseResultsRenderer"]["secondaryContents"]
+        ["sectionListRenderer"]["contents"]
+        .as_array()
+    {
+        for s in sections {
+            if let Some(items) = s["musicPlaylistShelfRenderer"]["contents"]
+                .as_array()
+                .or_else(|| s["musicShelfRenderer"]["contents"].as_array())
+            {
+                for item in items {
+                    if let Some(t) = parse_list_item(&item["musicResponsiveListItemRenderer"]) {
+                        tracks.push(t);
+                    }
+                }
+            }
+        }
+    }
+
+    // Single-column layout fallback
+    if tracks.is_empty() {
+        if let Some(sections) = resp["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]
+            ["tabRenderer"]["content"]["sectionListRenderer"]["contents"]
+            .as_array()
+        {
+            for s in sections {
+                if let Some(items) = s["musicPlaylistShelfRenderer"]["contents"]
+                    .as_array()
+                    .or_else(|| s["musicShelfRenderer"]["contents"].as_array())
+                {
+                    for item in items {
+                        if let Some(t) = parse_list_item(&item["musicResponsiveListItemRenderer"]) {
+                            tracks.push(t);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Queue `next` fallback (e.g. OLAK5uy_ or radio playlists)
+    if tracks.is_empty() {
+        let raw_list = list_id.strip_prefix("VL").unwrap_or(list_id);
+        if let Ok(next_resp) = ytm_post(
+            http,
+            "next",
+            json!({ "playlistId": raw_list, "isAudioOnly": true }),
+        )
+        .await
+        {
+            if let Some(items) = next_resp["contents"]["singleColumnMusicWatchNextResultsRenderer"]
+                ["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]["tabRenderer"]
+                ["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"]["contents"]
+                .as_array()
+            {
+                for item in items {
+                    let renderer = &item["playlistPanelVideoRenderer"];
+                    if renderer.is_null() {
+                        continue;
+                    }
+                    let Some(id) = renderer["videoId"].as_str() else { continue };
+                    let title = runs_text(&renderer["title"]);
+                    let artist = runs_text(&renderer["longBylineText"])
+                        .split(" • ")
+                        .next()
+                        .unwrap_or("Unknown Artist")
+                        .to_owned();
+                    let duration = runs_text(&renderer["lengthText"]);
+                    let thumb = last_thumb(&renderer["thumbnail"]["thumbnails"]);
+                    tracks.push(Track {
+                        id: id.to_owned(),
+                        title,
+                        artist,
+                        album: None,
+                        duration: if duration.is_empty() { None } else { Some(duration.clone()) },
+                        duration_secs: parse_duration_secs(&duration),
+                        thumb,
+                    });
+                }
+            }
+        }
+    }
+
+    if tracks.is_empty() {
+        anyhow::bail!("No playable tracks found in this YouTube playlist");
+    }
+
+    Ok(ImportedPlaylist { name, tracks })
 }
 
 fn parse_list_item(r: &Value) -> Option<Track> {
