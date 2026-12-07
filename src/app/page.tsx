@@ -215,7 +215,18 @@ export default function App() {
       const savedPlaylists = localStorage.getItem("ytm_next_playlists");
       if (savedPlaylists) setPlaylists(JSON.parse(savedPlaylists));
       const savedRecent = localStorage.getItem("ytm_next_recent");
-      if (savedRecent) setRecentlyPlayed(JSON.parse(savedRecent));
+      if (savedRecent) {
+        const recentList = JSON.parse(savedRecent) as Track[];
+        setRecentlyPlayed(recentList);
+        if (recentList.length > 0) {
+          setQueue(recentList);
+          setCurrentIndex(0);
+          if (recentList[0].durationSecs) {
+            setDuration(recentList[0].durationSecs);
+          }
+          if (isTauri()) prefetchStream(recentList[0].id);
+        }
+      }
       const savedSnow = localStorage.getItem("ytm_next_snow");
       if (savedSnow !== null) setSnowEnabled(savedSnow === "true");
     } catch {
@@ -544,13 +555,17 @@ export default function App() {
 
   const togglePlayPause = useCallback(() => {
     if (!audioRef.current || !currentTrack) return;
+    if (!audioRef.current.src) {
+      loadAndPlay(currentTrack);
+      return;
+    }
     if (audioRef.current.paused) {
       audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
       audioRef.current.pause();
       setIsPlaying(false);
     }
-  }, [currentTrack]);
+  }, [currentTrack, loadAndPlay]);
 
   useEffect(() => {
     if (audioRef.current) {
