@@ -31,6 +31,11 @@ export interface SearchSuggestions {
   hits: Track[];
 }
 
+export interface ImportedPlaylist {
+  name: string;
+  tracks: Track[];
+}
+
 export function highResThumb(url?: string | null, size = 800): string | undefined {
   if (!url) return undefined;
   if (url.includes("googleusercontent.com") || url.includes("ggpht.com")) {
@@ -100,4 +105,8 @@ export async function fetchLyrics(track: Track): Promise<LyricsResult> {
 
 export async function fetchSponsorBlock(videoId: string): Promise<SponsorSegment[]> {
   return invoke<SponsorSegment[]>("get_sponsorblock", { videoId });
+}
+
+export async function importPlaylistLink(url: string): Promise<ImportedPlaylist> {
+  return invoke<ImportedPlaylist>("import_playlist_link", { url });
 }
