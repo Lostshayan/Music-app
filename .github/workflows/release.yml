@@ -54,7 +54,9 @@ jobs:
           s = open(p).read()
           if "usesCleartextTraffic" not in s:
               s = s.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
-              open(p, "w").write(s)
+          if "RECORD_AUDIO" not in s:
+              s = s.replace("<application", '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application', 1)
+          open(p, "w").write(s)
           assert "usesCleartextTraffic" in open(p).read(), "Failed to set usesCleartextTraffic"
           EOF
           grep "usesCleartextTraffic" src-tauri/gen/android/app/src/main/AndroidManifest.xml
