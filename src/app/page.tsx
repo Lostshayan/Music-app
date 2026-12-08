@@ -20,6 +20,7 @@ import {
   LogOut,
   Maximize2,
   Menu,
+  Mic,
   Mic2,
   Minimize2,
   MoreHorizontal,
@@ -56,6 +57,7 @@ import {
   fetchSponsorBlock,
   getAudioBlobUrl,
   getStreamUrl,
+  getTrackDuration,
   highResThumb,
   importPlaylistLink,
   isAndroid,
@@ -114,7 +116,9 @@ export default function App() {
   const [suggestedHits, setSuggestedHits] = useState<Track[]>([]);
   const [searchFocused, setSearchFocused] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [listening, setListening] = useState(false);
   const searchSeqRef = useRef(0);
+  const recognitionRef = useRef<unknown>(null);
 
   // Playback & Queue
   const [queue, setQueue] = useState<Track[]>([]);
@@ -161,6 +165,7 @@ export default function App() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const blobUrlRef = useRef<string | null>(null);
+  const trueDurationRef = useRef<number | null>(null);
   const activeLyricRef = useRef<HTMLParagraphElement | null>(null);
   const skippedRef = useRef<Set<string>>(new Set());
 
@@ -433,15 +438,21 @@ export default function App() {
       }
       setIsBuffering(true);
       setCurrentTime(0);
+      trueDurationRef.current = track.durationSecs ?? null;
       setDuration(track.durationSecs ?? 0);
       try {
         if (blobUrlRef.current) {
           URL.revokeObjectURL(blobUrlRef.current);
           blobUrlRef.current = null;
         }
-        const streamUrl = isAndroid()
-          ? await getAudioBlobUrl(track.id)
-          : await getStreamUrl(track.id);
+        const [streamUrl, resolvedDur] = await Promise.all([
+          isAndroid() ? getAudioBlobUrl(track.id) : getStreamUrl(track.id),
+          getTrackDuration(track.id).catch(() => null),
+        ]);
+        if (resolvedDur && resolvedDur > 0) {
+          trueDurationRef.current = resolvedDur;
+          setDuration(resolvedDur);
+        }
         if (streamUrl.startsWith("blob:")) {
           blobUrlRef.current = streamUrl;
         }
@@ -736,6 +747,63 @@ export default function App() {
     await runSearch(`${mood} music`);
   };
 
+  const toggleVoiceSearch = useCallback(() => {
+    type SpeechRecCtor = new () => {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onerror: (() => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+    const w = window as unknown as {
+      SpeechRecognition?: SpeechRecCtor;
+      webkitSpeechRecognition?: SpeechRecCtor;
+    };
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast("Voice search is not supported on this device");
+      return;
+    }
+
+    if (listening && recognitionRef.current) {
+      (recognitionRef.current as { stop: () => void }).stop();
+      setListening(false);
+      return;
+    }
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = "en-US";
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.onresult = (event) => {
+        let transcript = "";
+        for (let i = 0; i < event.results.length; i++) {
+          transcript += event.results[i][0].transcript;
+        }
+        if (transcript.trim()) {
+          setQuery(transcript.trim());
+        }
+      };
+      rec.onerror = () => {
+        setListening(false);
+        showToast("Could not access microphone");
+      };
+      rec.onend = () => {
+        setListening(false);
+      };
+      recognitionRef.current = rec;
+      setListening(true);
+      rec.start();
+    } catch {
+      setListening(false);
+      showToast("Voice search unavailable");
+    }
+  }, [listening, showToast]);
+
   const parsedLyrics: LyricLine[] = useMemo(() => {
     if (!lyrics?.synced) return [];
     return parseLrc(lyrics.synced);
@@ -781,8 +849,14 @@ export default function App() {
           }
         }}
         onLoadedMetadata={() => {
-          if (audioRef.current && Number.isFinite(audioRef.current.duration)) {
-            setDuration(audioRef.current.duration);
+          if (!audioRef.current || !Number.isFinite(audioRef.current.duration)) return;
+          const mediaDur = audioRef.current.duration;
+          const known = trueDurationRef.current;
+          // Ignore 2x container duration bug on YouTube DASH AAC streams
+          if (known && known > 0 && mediaDur > known * 1.35) {
+            setDuration(known);
+          } else {
+            setDuration(mediaDur);
           }
         }}
         onEnded={handleNext}
@@ -996,8 +1070,23 @@ export default function App() {
                   onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search songs, albums, artists"
-                  className="apple-glass-pill w-full rounded-full py-1.5 pl-9 pr-8 text-[13px] text-white placeholder-white/50 outline-none transition focus:bg-white/[0.14] focus:ring-1 focus:ring-white/30"
+                  className="apple-glass-pill w-full rounded-full py-1.5 pl-9 pr-14 text-[13px] text-white placeholder-white/50 outline-none transition focus:bg-white/[0.14] focus:ring-1 focus:ring-white/30"
                 />
+                <button
+                  type="button"
+                  onClick={toggleVoiceSearch}
+                  className={`absolute top-1/2 -translate-y-1/2 rounded-full p-1 transition ${
+                    query ? "right-8" : "right-2.5"
+                  } ${
+                    listening
+                      ? "animate-pulse bg-[#fa2d48]/20 text-[#fa2d48]"
+                      : "text-white/50 hover:text-white"
+                  }`}
+                  title={listening ? "Stop listening" : "Voice search"}
+                  aria-label="Voice search"
+                >
+                  <Mic className="h-3.5 w-3.5" />
+                </button>
                 {query && (
                   <button
                     type="button"

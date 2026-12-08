@@ -69,6 +69,17 @@ async fn get_audio_bytes(
 }
 
 #[tauri::command]
+async fn get_track_duration(
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<Option<f64>, String> {
+    let entry = proxy::get_or_resolve(&state.proxy_state, &video_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(entry.resolved.duration_secs)
+}
+
+#[tauri::command]
 async fn prefetch_stream(state: State<'_, AppState>, video_id: String) -> Result<(), String> {
     proxy::prefetch(&state.proxy_state, &video_id)
         .await
@@ -129,6 +140,7 @@ pub fn run() {
             get_radio,
             get_stream_url,
             get_audio_bytes,
+            get_track_duration,
             prefetch_stream,
             get_lyrics,
             get_sponsorblock,

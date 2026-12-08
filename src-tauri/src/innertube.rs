@@ -38,6 +38,7 @@ pub struct ResolvedStream {
     pub url: String,
     pub mime_type: String,
     pub content_length: Option<u64>,
+    pub duration_secs: Option<f64>,
     pub user_agent: String,
 }
 
@@ -171,11 +172,21 @@ fn extract_audio(resp: &Value, ua: &str) -> anyhow::Result<ResolvedStream> {
     let content_length = chosen["contentLength"]
         .as_str()
         .and_then(|s| s.parse::<u64>().ok());
+    let duration_secs = chosen["approxDurationMs"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .map(|ms| ms / 1000.0)
+        .or_else(|| {
+            resp["videoDetails"]["lengthSeconds"]
+                .as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+        });
 
     Ok(ResolvedStream {
         url,
         mime_type,
         content_length,
+        duration_secs,
         user_agent: ua.to_owned(),
     })
 }

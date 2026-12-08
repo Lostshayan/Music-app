@@ -89,6 +89,10 @@ export async function getAudioBlobUrl(videoId: string): Promise<string> {
   return URL.createObjectURL(blob);
 }
 
+export async function getTrackDuration(videoId: string): Promise<number | null> {
+  return invoke<number | null>("get_track_duration", { videoId });
+}
+
 const prefetchedIds = new Set<string>();
 
 export function prefetchStream(videoId: string): void {
