@@ -59,7 +59,6 @@ import {
   fetchSearchSuggestions,
   fetchSponsorBlock,
   getAudioBlobUrl,
-  getProxyPort,
   getStreamUrl,
   getTrackDuration,
   highResThumb,
@@ -71,7 +70,6 @@ import {
   searchSongs,
   Shelf,
   SponsorSegment,
-  takePendingAuth,
   Track,
 } from "@/lib/tauri";
 
@@ -159,10 +157,7 @@ export default function App() {
   const [authPasswordConfirm, setAuthPasswordConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showPasswordConfirm, setShowPasswordConfirm] = useState(false);
-  const [authConfirmKey, setAuthConfirmKey] = useState("");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
-  const [signupStep, setSignupStep] = useState<"email" | "awaiting_confirm" | "password">("email");
-  const [needsPasswordSetup, setNeedsPasswordSetup] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [captchaToken, setCaptchaToken] = useState("");
   const [captchaResetKey, setCaptchaResetKey] = useState(0);
@@ -186,63 +181,24 @@ export default function App() {
 
   const switchAuthMode = (nextMode: "signin" | "signup") => {
     setAuthMode(nextMode);
-    setSignupStep("email");
-    setAuthConfirmKey("");
     setAuthPassword("");
     setAuthPasswordConfirm("");
     setShowPassword(false);
     setShowPasswordConfirm(false);
-    setNeedsPasswordSetup(false);
     setCaptchaToken("");
     setCaptchaResetKey((k) => k + 1);
   };
-
-  useEffect(() => {
-    if (!supabase || authMode !== "signup" || signupStep !== "awaiting_confirm" || !isTauri()) {
-      return;
-    }
-    const client = supabase;
-    let active = true;
-    const id = window.setInterval(async () => {
-      if (!active) return;
-      try {
-        const pair = await takePendingAuth();
-        if (!pair || !active) return;
-        const [access_token, refresh_token] = pair;
-        setNeedsPasswordSetup(true);
-        const { error } = await client.auth.setSession({ access_token, refresh_token });
-        if (error) {
-          setNeedsPasswordSetup(false);
-          showToast(error.message);
-          return;
-        }
-        setSignupStep("password");
-        showToast("Email confirmed! Now set your password.");
-      } catch {
-        // Ignore transient polling errors
-      }
-    }, 1500);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authMode, signupStep]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase) return;
 
-    const needsCaptcha =
-      turnstileSiteKey &&
-      (authMode === "signin" || (authMode === "signup" && signupStep === "email"));
-
-    if (needsCaptcha && !captchaToken) {
+    if (turnstileSiteKey && !captchaToken) {
       showToast("Please complete the CAPTCHA verification");
       return;
     }
 
-    if (authMode === "signup" && signupStep === "password") {
+    if (authMode === "signup") {
       if (!passwordValid) {
         showToast("Password must meet all requirements below");
         return;
@@ -256,85 +212,30 @@ export default function App() {
     setAuthBusy(true);
     try {
       const options = captchaToken ? { captchaToken } : undefined;
-      if (authMode === "signin") {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: authEmail.trim(),
-          password: authPassword,
-          options,
-        });
-        if (error) throw error;
-        showToast("Signed in & synced");
-        setAuthPassword("");
-      } else if (signupStep === "email") {
-        let redirectUrl = "https://lostshayan.github.io/Music-app/";
-        if (isTauri()) {
-          try {
-            const port = await getProxyPort();
-            if (port) redirectUrl = `https://lostshayan.github.io/Music-app/?port=${port}`;
-          } catch {
-            // Fall back to base URL
-          }
-        }
-        const { error } = await supabase.auth.signInWithOtp({
-          email: authEmail.trim(),
-          options: {
-            shouldCreateUser: true,
-            emailRedirectTo: redirectUrl,
-            ...(captchaToken ? { captchaToken } : {}),
-          },
-        });
-        if (error) throw error;
-        setSignupStep("awaiting_confirm");
-        showToast("Email sent! Please check your inbox and click the confirmation link.");
-      } else if (signupStep === "awaiting_confirm") {
-        const raw = authConfirmKey.trim();
-        if (!raw) {
-          showToast("Click the link in your email, or paste the confirmation key.");
-          return;
-        }
-        let parsed: { a?: string; r?: string };
-        try {
-          parsed = JSON.parse(atob(raw));
-        } catch {
-          showToast("Invalid confirmation key");
-          return;
-        }
-        if (!parsed.a || !parsed.r) {
-          showToast("Invalid confirmation key");
-          return;
-        }
-        setNeedsPasswordSetup(true);
-        const { error } = await supabase.auth.setSession({
-          access_token: parsed.a,
-          refresh_token: parsed.r,
-        });
-        if (error) {
-          setNeedsPasswordSetup(false);
-          throw error;
-        }
-        setAuthConfirmKey("");
-        setSignupStep("password");
-        showToast("Email confirmed! Now set your password.");
-      } else {
-        const { error } = await supabase.auth.updateUser({
-          password: authPassword,
-        });
-        if (error) throw error;
-        setNeedsPasswordSetup(false);
-        setSignupStep("email");
-        setAuthConfirmKey("");
-        setAuthPassword("");
-        setAuthPasswordConfirm("");
-        setShowPassword(false);
-        setShowPasswordConfirm(false);
-        showToast("Account created & synced!");
-      }
+      const { error } =
+        authMode === "signin"
+          ? await supabase.auth.signInWithPassword({
+              email: authEmail.trim(),
+              password: authPassword,
+              options,
+            })
+          : await supabase.auth.signUp({
+              email: authEmail.trim(),
+              password: authPassword,
+              options,
+            });
+      if (error) throw error;
+      showToast(authMode === "signin" ? "Signed in & synced" : "Account created & synced!");
+      setAuthPassword("");
+      setAuthPasswordConfirm("");
+      setShowPassword(false);
+      setShowPasswordConfirm(false);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Authentication failed";
       showToast(msg);
     } finally {
       setAuthBusy(false);
-      if (needsCaptcha) {
+      if (turnstileSiteKey) {
         setCaptchaToken("");
         setCaptchaResetKey((k) => k + 1);
       }
@@ -345,11 +246,7 @@ export default function App() {
     ? "Please wait..."
     : authMode === "signin"
       ? "Sign in"
-      : signupStep === "email"
-        ? "Confirm email"
-        : signupStep === "awaiting_confirm"
-          ? "Continue with key"
-          : "Set password & finish";
+      : "Create account";
 
   const renderAuthFields = (compact = false) => {
     const inputClass = compact
@@ -395,66 +292,16 @@ export default function App() {
       );
     }
 
-    if (signupStep === "email") {
-      return (
-        <>
-          <input
-            type="email"
-            required
-            value={authEmail}
-            onChange={(e) => setAuthEmail(e.target.value)}
-            placeholder="Email address"
-            className={inputClass}
-          />
-          <TurnstileWidget
-            siteKey={turnstileSiteKey}
-            resetKey={captchaResetKey}
-            onToken={setCaptchaToken}
-          />
-        </>
-      );
-    }
-
-    if (signupStep === "awaiting_confirm") {
-      return (
-        <div className="space-y-2.5">
-          <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-3 text-[12.5px] text-white/90">
-            <p className="font-medium text-emerald-300">Email sent! Please check your inbox.</p>
-            <p className="mt-1 text-white/70">
-              Click the confirmation link sent to <span className="font-medium text-white">{authEmail}</span>, then come back to this window.
-            </p>
-          </div>
-          <input
-            type="text"
-            value={authConfirmKey}
-            onChange={(e) => setAuthConfirmKey(e.target.value)}
-            placeholder="Paste confirmation key (only if it didn't auto-continue)"
-            className={inputClass}
-          />
-          <div className="flex items-center justify-between text-[12px] text-white/60">
-            <button
-              type="button"
-              onClick={() => {
-                setSignupStep("email");
-                setAuthConfirmKey("");
-              }}
-              className="hover:text-white"
-            >
-              Change email / Resend
-            </button>
-            <span className="inline-flex items-center gap-1.5 text-white/55">
-              <Loader2 className="h-3 w-3 animate-spin" /> Waiting for click...
-            </span>
-          </div>
-        </div>
-      );
-    }
-
     return (
       <div className="space-y-2.5">
-        <p className="text-[12px] text-emerald-300/90">
-          Email confirmed ({authEmail}). Set your password to complete sign up.
-        </p>
+        <input
+          type="email"
+          required
+          value={authEmail}
+          onChange={(e) => setAuthEmail(e.target.value)}
+          placeholder="Email address"
+          className={inputClass}
+        />
         <div className="relative">
           <input
             type={showPassword ? "text" : "password"}
@@ -510,6 +357,11 @@ export default function App() {
             Important: Please do not forget your password — you&apos;ll need it to sign in on other devices.
           </p>
         </div>
+        <TurnstileWidget
+          siteKey={turnstileSiteKey}
+          resetKey={captchaResetKey}
+          onToken={setCaptchaToken}
+        />
       </div>
     );
   };
@@ -2094,7 +1946,7 @@ export default function App() {
                       to <code className="font-mono text-white/80">.env.local</code> and run{" "}
                       <code className="font-mono text-white/80">supabase/schema.sql</code>.
                     </p>
-                  ) : user && !needsPasswordSetup ? (
+                  ) : user ? (
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <p className="truncate text-[13px] font-medium text-white">
@@ -2912,20 +2764,14 @@ export default function App() {
         </div>
       )}
 
-      {/* First-Launch Sign-In Screen (when user is not logged in or finishing password setup) */}
-      {supabase && authChecked && (!user || needsPasswordSetup) && !authDismissed && (
+      {/* First-Launch Sign-In Screen (when user is not logged in) */}
+      {supabase && authChecked && !user && !authDismissed && (
         <div className="apple-glass-sidebar fixed inset-0 z-50 flex items-center justify-center p-6">
           <div className="apple-glass-modal w-full max-w-sm rounded-3xl p-6">
             <div className="mb-5 flex flex-col items-center text-center">
               <AppLogo className="mb-3 h-14 w-14 drop-shadow-lg" />
               <h1 className="text-[22px] font-bold tracking-tight text-white">
-                {authMode === "signin"
-                  ? "Sign in to Music"
-                  : signupStep === "email"
-                    ? "Create your account"
-                    : signupStep === "awaiting_confirm"
-                      ? "Check your email"
-                      : "Set your password"}
+                {authMode === "signin" ? "Sign in to Music" : "Create your account"}
               </h1>
               <p className="mt-1 text-[13px] text-white/60">
                 Sync your playlists and liked songs across Desktop and Android.
