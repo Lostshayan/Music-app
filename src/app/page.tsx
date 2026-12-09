@@ -46,6 +46,7 @@ import {
 import type { User } from "@supabase/supabase-js";
 import { AppLogo } from "@/components/AppLogo";
 import { PlayerBarSnow, SnowOverlay } from "@/components/SnowEffect";
+import { TurnstileWidget } from "@/components/TurnstileWidget";
 import { activeLyricIndex, LyricLine, parseLrc } from "@/lib/lrc";
 import { supabase } from "@/lib/supabase";
 import {
@@ -153,6 +154,44 @@ export default function App() {
   const [authPassword, setAuthPassword] = useState("");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [authBusy, setAuthBusy] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    if (turnstileSiteKey && !captchaToken) {
+      showToast("Please complete the CAPTCHA verification");
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const options = captchaToken ? { captchaToken } : undefined;
+      const { error } =
+        authMode === "signin"
+          ? await supabase.auth.signInWithPassword({
+              email: authEmail,
+              password: authPassword,
+              options,
+            })
+          : await supabase.auth.signUp({
+              email: authEmail,
+              password: authPassword,
+              options,
+            });
+      if (error) throw error;
+      showToast(authMode === "signin" ? "Signed in & synced" : "Account created!");
+      setAuthPassword("");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Authentication failed";
+      showToast(msg);
+    } finally {
+      setAuthBusy(false);
+      setCaptchaToken("");
+      setCaptchaResetKey((k) => k + 1);
+    }
+  };
 
   // Extras
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
@@ -1757,36 +1796,7 @@ export default function App() {
                     </div>
                   ) : (
                     <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (!supabase) return;
-                        setAuthBusy(true);
-                        try {
-                          const { error } =
-                            authMode === "signin"
-                              ? await supabase.auth.signInWithPassword({
-                                  email: authEmail,
-                                  password: authPassword,
-                                })
-                              : await supabase.auth.signUp({
-                                  email: authEmail,
-                                  password: authPassword,
-                                });
-                          if (error) throw error;
-                          showToast(
-                            authMode === "signin"
-                              ? "Signed in & synced"
-                              : "Account created!"
-                          );
-                          setAuthPassword("");
-                        } catch (err: unknown) {
-                          const msg =
-                            err instanceof Error ? err.message : "Authentication failed";
-                          showToast(msg);
-                        } finally {
-                          setAuthBusy(false);
-                        }
-                      }}
+                      onSubmit={handleAuthSubmit}
                       className="space-y-2.5"
                     >
                       <input
@@ -1805,6 +1815,11 @@ export default function App() {
                         onChange={(e) => setAuthPassword(e.target.value)}
                         placeholder="Password (min 6 characters)"
                         className="apple-glass-pill w-full rounded-xl px-3.5 py-2 text-[13px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
+                      />
+                      <TurnstileWidget
+                        siteKey={turnstileSiteKey}
+                        resetKey={captchaResetKey}
+                        onToken={setCaptchaToken}
                       />
                       <div className="flex items-center justify-between pt-1">
                         <button
@@ -2616,36 +2631,7 @@ export default function App() {
             </div>
 
             <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!supabase) return;
-                setAuthBusy(true);
-                try {
-                  const { error } =
-                    authMode === "signin"
-                      ? await supabase.auth.signInWithPassword({
-                          email: authEmail,
-                          password: authPassword,
-                        })
-                      : await supabase.auth.signUp({
-                          email: authEmail,
-                          password: authPassword,
-                        });
-                  if (error) throw error;
-                  showToast(
-                    authMode === "signin"
-                      ? "Signed in & synced"
-                      : "Account created!"
-                  );
-                  setAuthPassword("");
-                } catch (err: unknown) {
-                  const msg =
-                    err instanceof Error ? err.message : "Authentication failed";
-                  showToast(msg);
-                } finally {
-                  setAuthBusy(false);
-                }
-              }}
+              onSubmit={handleAuthSubmit}
               className="space-y-3"
             >
               <input
@@ -2664,6 +2650,11 @@ export default function App() {
                 onChange={(e) => setAuthPassword(e.target.value)}
                 placeholder="Password (min 6 characters)"
                 className="apple-glass-pill w-full rounded-xl px-4 py-2.5 text-[13.5px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
+              />
+              <TurnstileWidget
+                siteKey={turnstileSiteKey}
+                resetKey={captchaResetKey}
+                onToken={setCaptchaToken}
               />
               <button
                 type="submit"
