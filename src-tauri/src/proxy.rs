@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderName, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
-    Router,
+    routing::{get, options},
+    Json, Router,
 };
 use futures_util::stream;
 use futures_util::StreamExt;
@@ -35,6 +35,7 @@ pub struct ProxyState {
     pub cache: Arc<Mutex<HashMap<String, CachedStream>>>,
     pub head_order: Arc<Mutex<VecDeque<String>>>,
     pub inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    pub pending_auth: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl ProxyState {
@@ -45,6 +46,7 @@ impl ProxyState {
             cache: Arc::new(Mutex::new(HashMap::new())),
             head_order: Arc::new(Mutex::new(VecDeque::new())),
             inflight: Arc::new(Mutex::new(HashMap::new())),
+            pending_auth: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -52,6 +54,10 @@ impl ProxyState {
 pub async fn start(state: ProxyState) -> u16 {
     let app = Router::new()
         .route("/stream/{video_id}", get(stream_handler))
+        .route(
+            "/auth/callback",
+            options(auth_callback_options).post(auth_callback_post),
+        )
         .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -397,4 +403,43 @@ async fn stream_handler(
     builder
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct AuthCallbackPayload {
+    access_token: String,
+    refresh_token: String,
+}
+
+async fn auth_callback_options() -> Response {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "POST, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Content-Type")
+        .header(
+            HeaderName::from_static("access-control-allow-private-network"),
+            "true",
+        )
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::NO_CONTENT.into_response())
+}
+
+async fn auth_callback_post(
+    State(state): State<ProxyState>,
+    Json(payload): Json<AuthCallbackPayload>,
+) -> Response {
+    if payload.access_token.is_empty() || payload.refresh_token.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Missing tokens").into_response();
+    }
+    *state.pending_auth.lock().await = Some((payload.access_token, payload.refresh_token));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            HeaderName::from_static("access-control-allow-private-network"),
+            "true",
+        )
+        .body(Body::from("ok"))
+        .unwrap_or_else(|_| StatusCode::OK.into_response())
 }

@@ -114,3 +114,11 @@ export async function fetchSponsorBlock(videoId: string): Promise<SponsorSegment
 export async function importPlaylistLink(url: string): Promise<ImportedPlaylist> {
   return invoke<ImportedPlaylist>("import_playlist_link", { url });
 }
+
+export async function getProxyPort(): Promise<number> {
+  return invoke<number>("get_proxy_port");
+}
+
+export async function takePendingAuth(): Promise<[string, string] | null> {
+  return invoke<[string, string] | null>("take_pending_auth");
+}
