@@ -152,45 +152,226 @@ export default function App() {
   const [authDismissed, setAuthDismissed] = useState(false);
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
+  const [authPasswordConfirm, setAuthPasswordConfirm] = useState("");
+  const [authOtp, setAuthOtp] = useState("");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [signupStep, setSignupStep] = useState<"email" | "otp" | "password">("email");
+  const [needsPasswordSetup, setNeedsPasswordSetup] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [captchaToken, setCaptchaToken] = useState("");
   const [captchaResetKey, setCaptchaResetKey] = useState(0);
   const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
 
+  const switchAuthMode = (nextMode: "signin" | "signup") => {
+    setAuthMode(nextMode);
+    setSignupStep("email");
+    setAuthOtp("");
+    setAuthPassword("");
+    setAuthPasswordConfirm("");
+    setNeedsPasswordSetup(false);
+    setCaptchaToken("");
+    setCaptchaResetKey((k) => k + 1);
+  };
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase) return;
-    if (turnstileSiteKey && !captchaToken) {
+
+    const needsCaptcha =
+      turnstileSiteKey &&
+      (authMode === "signin" || (authMode === "signup" && signupStep === "email"));
+
+    if (needsCaptcha && !captchaToken) {
       showToast("Please complete the CAPTCHA verification");
       return;
     }
+
+    if (authMode === "signup" && signupStep === "password") {
+      if (authPassword !== authPasswordConfirm) {
+        showToast("Passwords do not match");
+        return;
+      }
+    }
+
     setAuthBusy(true);
     try {
       const options = captchaToken ? { captchaToken } : undefined;
-      const { error } =
-        authMode === "signin"
-          ? await supabase.auth.signInWithPassword({
-              email: authEmail,
-              password: authPassword,
-              options,
-            })
-          : await supabase.auth.signUp({
-              email: authEmail,
-              password: authPassword,
-              options,
-            });
-      if (error) throw error;
-      showToast(authMode === "signin" ? "Signed in & synced" : "Account created!");
-      setAuthPassword("");
+      if (authMode === "signin") {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: authEmail.trim(),
+          password: authPassword,
+          options,
+        });
+        if (error) throw error;
+        showToast("Signed in & synced");
+        setAuthPassword("");
+      } else if (signupStep === "email") {
+        const { error } = await supabase.auth.signInWithOtp({
+          email: authEmail.trim(),
+          options: {
+            shouldCreateUser: true,
+            ...(captchaToken ? { captchaToken } : {}),
+          },
+        });
+        if (error) throw error;
+        setSignupStep("otp");
+        showToast("Verification code sent to your email!");
+      } else if (signupStep === "otp") {
+        setNeedsPasswordSetup(true);
+        const { error } = await supabase.auth.verifyOtp({
+          email: authEmail.trim(),
+          token: authOtp.trim(),
+          type: "email",
+        });
+        if (error) {
+          setNeedsPasswordSetup(false);
+          throw error;
+        }
+        setSignupStep("password");
+        showToast("Email confirmed! Now set your password.");
+      } else {
+        const { error } = await supabase.auth.updateUser({
+          password: authPassword,
+        });
+        if (error) throw error;
+        setNeedsPasswordSetup(false);
+        setSignupStep("email");
+        setAuthOtp("");
+        setAuthPassword("");
+        setAuthPasswordConfirm("");
+        showToast("Account created & synced!");
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Authentication failed";
       showToast(msg);
     } finally {
       setAuthBusy(false);
-      setCaptchaToken("");
-      setCaptchaResetKey((k) => k + 1);
+      if (needsCaptcha) {
+        setCaptchaToken("");
+        setCaptchaResetKey((k) => k + 1);
+      }
     }
+  };
+
+  const authSubmitLabel = authBusy
+    ? "Please wait..."
+    : authMode === "signin"
+      ? "Sign in"
+      : signupStep === "email"
+        ? "Send verification code"
+        : signupStep === "otp"
+          ? "Verify email"
+          : "Set password & finish";
+
+  const renderAuthFields = (compact = false) => {
+    const inputClass = compact
+      ? "apple-glass-pill w-full rounded-xl px-3.5 py-2 text-[13px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
+      : "apple-glass-pill w-full rounded-xl px-4 py-2.5 text-[13.5px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30";
+
+    if (authMode === "signin") {
+      return (
+        <>
+          <input
+            type="email"
+            required
+            value={authEmail}
+            onChange={(e) => setAuthEmail(e.target.value)}
+            placeholder="Email address"
+            className={inputClass}
+          />
+          <input
+            type="password"
+            required
+            minLength={6}
+            value={authPassword}
+            onChange={(e) => setAuthPassword(e.target.value)}
+            placeholder="Password (min 6 characters)"
+            className={inputClass}
+          />
+          <TurnstileWidget
+            siteKey={turnstileSiteKey}
+            resetKey={captchaResetKey}
+            onToken={setCaptchaToken}
+          />
+        </>
+      );
+    }
+
+    if (signupStep === "email") {
+      return (
+        <>
+          <input
+            type="email"
+            required
+            value={authEmail}
+            onChange={(e) => setAuthEmail(e.target.value)}
+            placeholder="Email address"
+            className={inputClass}
+          />
+          <TurnstileWidget
+            siteKey={turnstileSiteKey}
+            resetKey={captchaResetKey}
+            onToken={setCaptchaToken}
+          />
+        </>
+      );
+    }
+
+    if (signupStep === "otp") {
+      return (
+        <>
+          <div className="flex items-center justify-between text-[12px] text-white/65">
+            <span className="truncate">Code sent to {authEmail}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setSignupStep("email");
+                setAuthOtp("");
+              }}
+              className="shrink-0 font-medium text-white/85 hover:text-white"
+            >
+              Change
+            </button>
+          </div>
+          <input
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            required
+            value={authOtp}
+            onChange={(e) => setAuthOtp(e.target.value)}
+            placeholder="Enter verification code"
+            className={inputClass}
+          />
+        </>
+      );
+    }
+
+    return (
+      <>
+        <p className="text-[12px] text-emerald-300/90">
+          Email verified ({authEmail}). Choose a password to finish.
+        </p>
+        <input
+          type="password"
+          required
+          minLength={6}
+          value={authPassword}
+          onChange={(e) => setAuthPassword(e.target.value)}
+          placeholder="Create password (min 6 characters)"
+          className={inputClass}
+        />
+        <input
+          type="password"
+          required
+          minLength={6}
+          value={authPasswordConfirm}
+          onChange={(e) => setAuthPasswordConfirm(e.target.value)}
+          placeholder="Confirm password"
+          className={inputClass}
+        />
+      </>
+    );
   };
 
   // Extras
@@ -1773,7 +1954,7 @@ export default function App() {
                       to <code className="font-mono text-white/80">.env.local</code> and run{" "}
                       <code className="font-mono text-white/80">supabase/schema.sql</code>.
                     </p>
-                  ) : user ? (
+                  ) : user && !needsPasswordSetup ? (
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <p className="truncate text-[13px] font-medium text-white">
@@ -1799,33 +1980,12 @@ export default function App() {
                       onSubmit={handleAuthSubmit}
                       className="space-y-2.5"
                     >
-                      <input
-                        type="email"
-                        required
-                        value={authEmail}
-                        onChange={(e) => setAuthEmail(e.target.value)}
-                        placeholder="Email address"
-                        className="apple-glass-pill w-full rounded-xl px-3.5 py-2 text-[13px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
-                      />
-                      <input
-                        type="password"
-                        required
-                        minLength={6}
-                        value={authPassword}
-                        onChange={(e) => setAuthPassword(e.target.value)}
-                        placeholder="Password (min 6 characters)"
-                        className="apple-glass-pill w-full rounded-xl px-3.5 py-2 text-[13px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
-                      />
-                      <TurnstileWidget
-                        siteKey={turnstileSiteKey}
-                        resetKey={captchaResetKey}
-                        onToken={setCaptchaToken}
-                      />
+                      {renderAuthFields(true)}
                       <div className="flex items-center justify-between pt-1">
                         <button
                           type="button"
                           onClick={() =>
-                            setAuthMode((m) => (m === "signin" ? "signup" : "signin"))
+                            switchAuthMode(authMode === "signin" ? "signup" : "signin")
                           }
                           className="text-[12px] text-white/60 hover:text-white"
                         >
@@ -1838,11 +1998,7 @@ export default function App() {
                           disabled={authBusy}
                           className="rounded-full bg-white px-4 py-1.5 text-[12.5px] font-semibold text-black transition hover:opacity-90 disabled:opacity-50"
                         >
-                          {authBusy
-                            ? "Please wait..."
-                            : authMode === "signin"
-                              ? "Sign in"
-                              : "Create account"}
+                          {authSubmitLabel}
                         </button>
                       </div>
                     </form>
@@ -2616,14 +2772,20 @@ export default function App() {
         </div>
       )}
 
-      {/* First-Launch Sign-In Screen (when user is not logged in) */}
-      {supabase && authChecked && !user && !authDismissed && (
+      {/* First-Launch Sign-In Screen (when user is not logged in or finishing password setup) */}
+      {supabase && authChecked && (!user || needsPasswordSetup) && !authDismissed && (
         <div className="apple-glass-sidebar fixed inset-0 z-50 flex items-center justify-center p-6">
           <div className="apple-glass-modal w-full max-w-sm rounded-3xl p-6">
             <div className="mb-5 flex flex-col items-center text-center">
               <AppLogo className="mb-3 h-14 w-14 drop-shadow-lg" />
               <h1 className="text-[22px] font-bold tracking-tight text-white">
-                {authMode === "signin" ? "Sign in to Music" : "Create your account"}
+                {authMode === "signin"
+                  ? "Sign in to Music"
+                  : signupStep === "email"
+                    ? "Create your account"
+                    : signupStep === "otp"
+                      ? "Check your email"
+                      : "Set your password"}
               </h1>
               <p className="mt-1 text-[13px] text-white/60">
                 Sync your playlists and liked songs across Desktop and Android.
@@ -2634,38 +2796,13 @@ export default function App() {
               onSubmit={handleAuthSubmit}
               className="space-y-3"
             >
-              <input
-                type="email"
-                required
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="Email address"
-                className="apple-glass-pill w-full rounded-xl px-4 py-2.5 text-[13.5px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
-              />
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="Password (min 6 characters)"
-                className="apple-glass-pill w-full rounded-xl px-4 py-2.5 text-[13.5px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
-              />
-              <TurnstileWidget
-                siteKey={turnstileSiteKey}
-                resetKey={captchaResetKey}
-                onToken={setCaptchaToken}
-              />
+              {renderAuthFields(false)}
               <button
                 type="submit"
                 disabled={authBusy}
                 className="w-full rounded-full bg-white py-2.5 text-[13.5px] font-semibold text-black shadow-lg transition hover:opacity-90 disabled:opacity-50"
               >
-                {authBusy
-                  ? "Please wait..."
-                  : authMode === "signin"
-                    ? "Sign in"
-                    : "Create account"}
+                {authSubmitLabel}
               </button>
             </form>
 
@@ -2673,7 +2810,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() =>
-                  setAuthMode((m) => (m === "signin" ? "signup" : "signin"))
+                  switchAuthMode(authMode === "signin" ? "signup" : "signin")
                 }
                 className="text-white/75 hover:text-white"
               >
