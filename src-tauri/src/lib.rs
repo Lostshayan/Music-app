@@ -113,6 +113,16 @@ async fn import_playlist_link(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_proxy_port(state: State<'_, AppState>) -> u16 {
+    state.proxy_port
+}
+
+#[tauri::command]
+async fn take_pending_auth(state: State<'_, AppState>) -> Result<Option<(String, String)>, String> {
+    Ok(state.proxy_state.pending_auth.lock().await.take())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let http = reqwest::Client::builder()
@@ -141,6 +151,8 @@ pub fn run() {
             get_stream_url,
             get_audio_bytes,
             get_track_duration,
+            get_proxy_port,
+            take_pending_auth,
             prefetch_stream,
             get_lyrics,
             get_sponsorblock,

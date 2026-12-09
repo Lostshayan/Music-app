@@ -9,6 +9,8 @@ import {
   ChevronRight,
   Cloud,
   Compass,
+  Eye,
+  EyeOff,
   FolderPlus,
   Heart,
   Home,
@@ -57,6 +59,7 @@ import {
   fetchSearchSuggestions,
   fetchSponsorBlock,
   getAudioBlobUrl,
+  getProxyPort,
   getStreamUrl,
   getTrackDuration,
   highResThumb,
@@ -68,6 +71,7 @@ import {
   searchSongs,
   Shelf,
   SponsorSegment,
+  takePendingAuth,
   Track,
 } from "@/lib/tauri";
 
@@ -153,25 +157,77 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authPasswordConfirm, setAuthPasswordConfirm] = useState("");
-  const [authOtp, setAuthOtp] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showPasswordConfirm, setShowPasswordConfirm] = useState(false);
+  const [authConfirmKey, setAuthConfirmKey] = useState("");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
-  const [signupStep, setSignupStep] = useState<"email" | "otp" | "password">("email");
+  const [signupStep, setSignupStep] = useState<"email" | "awaiting_confirm" | "password">("email");
   const [needsPasswordSetup, setNeedsPasswordSetup] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [captchaToken, setCaptchaToken] = useState("");
   const [captchaResetKey, setCaptchaResetKey] = useState(0);
   const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
 
+  const passwordChecks = useMemo(() => {
+    const p = authPassword;
+    return {
+      minLength: p.length >= 8,
+      hasLetter: /[A-Za-z]/.test(p),
+      hasDigit: /[0-9]/.test(p),
+      hasSpecial: /[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?~`]/.test(p),
+    };
+  }, [authPassword]);
+
+  const passwordValid =
+    passwordChecks.minLength &&
+    passwordChecks.hasLetter &&
+    passwordChecks.hasDigit &&
+    passwordChecks.hasSpecial;
+
   const switchAuthMode = (nextMode: "signin" | "signup") => {
     setAuthMode(nextMode);
     setSignupStep("email");
-    setAuthOtp("");
+    setAuthConfirmKey("");
     setAuthPassword("");
     setAuthPasswordConfirm("");
+    setShowPassword(false);
+    setShowPasswordConfirm(false);
     setNeedsPasswordSetup(false);
     setCaptchaToken("");
     setCaptchaResetKey((k) => k + 1);
   };
+
+  useEffect(() => {
+    if (!supabase || authMode !== "signup" || signupStep !== "awaiting_confirm" || !isTauri()) {
+      return;
+    }
+    const client = supabase;
+    let active = true;
+    const id = window.setInterval(async () => {
+      if (!active) return;
+      try {
+        const pair = await takePendingAuth();
+        if (!pair || !active) return;
+        const [access_token, refresh_token] = pair;
+        setNeedsPasswordSetup(true);
+        const { error } = await client.auth.setSession({ access_token, refresh_token });
+        if (error) {
+          setNeedsPasswordSetup(false);
+          showToast(error.message);
+          return;
+        }
+        setSignupStep("password");
+        showToast("Email confirmed! Now set your password.");
+      } catch {
+        // Ignore transient polling errors
+      }
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authMode, signupStep]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -187,6 +243,10 @@ export default function App() {
     }
 
     if (authMode === "signup" && signupStep === "password") {
+      if (!passwordValid) {
+        showToast("Password must meet all requirements below");
+        return;
+      }
       if (authPassword !== authPasswordConfirm) {
         showToast("Passwords do not match");
         return;
@@ -206,27 +266,53 @@ export default function App() {
         showToast("Signed in & synced");
         setAuthPassword("");
       } else if (signupStep === "email") {
+        let redirectUrl = "https://lostshayan.github.io/Music-app/";
+        if (isTauri()) {
+          try {
+            const port = await getProxyPort();
+            if (port) redirectUrl = `https://lostshayan.github.io/Music-app/?port=${port}`;
+          } catch {
+            // Fall back to base URL
+          }
+        }
         const { error } = await supabase.auth.signInWithOtp({
           email: authEmail.trim(),
           options: {
             shouldCreateUser: true,
+            emailRedirectTo: redirectUrl,
             ...(captchaToken ? { captchaToken } : {}),
           },
         });
         if (error) throw error;
-        setSignupStep("otp");
-        showToast("Verification code sent to your email!");
-      } else if (signupStep === "otp") {
+        setSignupStep("awaiting_confirm");
+        showToast("Email sent! Please check your inbox and click the confirmation link.");
+      } else if (signupStep === "awaiting_confirm") {
+        const raw = authConfirmKey.trim();
+        if (!raw) {
+          showToast("Click the link in your email, or paste the confirmation key.");
+          return;
+        }
+        let parsed: { a?: string; r?: string };
+        try {
+          parsed = JSON.parse(atob(raw));
+        } catch {
+          showToast("Invalid confirmation key");
+          return;
+        }
+        if (!parsed.a || !parsed.r) {
+          showToast("Invalid confirmation key");
+          return;
+        }
         setNeedsPasswordSetup(true);
-        const { error } = await supabase.auth.verifyOtp({
-          email: authEmail.trim(),
-          token: authOtp.trim(),
-          type: "email",
+        const { error } = await supabase.auth.setSession({
+          access_token: parsed.a,
+          refresh_token: parsed.r,
         });
         if (error) {
           setNeedsPasswordSetup(false);
           throw error;
         }
+        setAuthConfirmKey("");
         setSignupStep("password");
         showToast("Email confirmed! Now set your password.");
       } else {
@@ -236,9 +322,11 @@ export default function App() {
         if (error) throw error;
         setNeedsPasswordSetup(false);
         setSignupStep("email");
-        setAuthOtp("");
+        setAuthConfirmKey("");
         setAuthPassword("");
         setAuthPasswordConfirm("");
+        setShowPassword(false);
+        setShowPasswordConfirm(false);
         showToast("Account created & synced!");
       }
     } catch (err: unknown) {
@@ -258,9 +346,9 @@ export default function App() {
     : authMode === "signin"
       ? "Sign in"
       : signupStep === "email"
-        ? "Send verification code"
-        : signupStep === "otp"
-          ? "Verify email"
+        ? "Confirm email"
+        : signupStep === "awaiting_confirm"
+          ? "Continue with key"
           : "Set password & finish";
 
   const renderAuthFields = (compact = false) => {
@@ -279,15 +367,25 @@ export default function App() {
             placeholder="Email address"
             className={inputClass}
           />
-          <input
-            type="password"
-            required
-            minLength={6}
-            value={authPassword}
-            onChange={(e) => setAuthPassword(e.target.value)}
-            placeholder="Password (min 6 characters)"
-            className={inputClass}
-          />
+          <div className="relative">
+            <input
+              type={showPassword ? "text" : "password"}
+              required
+              minLength={6}
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              placeholder="Password"
+              className={`${inputClass} pr-10`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-white/55 hover:text-white"
+            >
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
           <TurnstileWidget
             siteKey={turnstileSiteKey}
             resetKey={captchaResetKey}
@@ -317,60 +415,102 @@ export default function App() {
       );
     }
 
-    if (signupStep === "otp") {
+    if (signupStep === "awaiting_confirm") {
       return (
-        <>
-          <div className="flex items-center justify-between text-[12px] text-white/65">
-            <span className="truncate">Code sent to {authEmail}</span>
+        <div className="space-y-2.5">
+          <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-3 text-[12.5px] text-white/90">
+            <p className="font-medium text-emerald-300">Email sent! Please check your inbox.</p>
+            <p className="mt-1 text-white/70">
+              Click the confirmation link sent to <span className="font-medium text-white">{authEmail}</span>, then come back to this window.
+            </p>
+          </div>
+          <input
+            type="text"
+            value={authConfirmKey}
+            onChange={(e) => setAuthConfirmKey(e.target.value)}
+            placeholder="Paste confirmation key (only if it didn't auto-continue)"
+            className={inputClass}
+          />
+          <div className="flex items-center justify-between text-[12px] text-white/60">
             <button
               type="button"
               onClick={() => {
                 setSignupStep("email");
-                setAuthOtp("");
+                setAuthConfirmKey("");
               }}
-              className="shrink-0 font-medium text-white/85 hover:text-white"
+              className="hover:text-white"
             >
-              Change
+              Change email / Resend
             </button>
+            <span className="inline-flex items-center gap-1.5 text-white/55">
+              <Loader2 className="h-3 w-3 animate-spin" /> Waiting for click...
+            </span>
           </div>
-          <input
-            type="text"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            required
-            value={authOtp}
-            onChange={(e) => setAuthOtp(e.target.value)}
-            placeholder="Enter verification code"
-            className={inputClass}
-          />
-        </>
+        </div>
       );
     }
 
     return (
-      <>
+      <div className="space-y-2.5">
         <p className="text-[12px] text-emerald-300/90">
-          Email verified ({authEmail}). Choose a password to finish.
+          Email confirmed ({authEmail}). Set your password to complete sign up.
         </p>
-        <input
-          type="password"
-          required
-          minLength={6}
-          value={authPassword}
-          onChange={(e) => setAuthPassword(e.target.value)}
-          placeholder="Create password (min 6 characters)"
-          className={inputClass}
-        />
-        <input
-          type="password"
-          required
-          minLength={6}
-          value={authPasswordConfirm}
-          onChange={(e) => setAuthPasswordConfirm(e.target.value)}
-          placeholder="Confirm password"
-          className={inputClass}
-        />
-      </>
+        <div className="relative">
+          <input
+            type={showPassword ? "text" : "password"}
+            required
+            minLength={8}
+            value={authPassword}
+            onChange={(e) => setAuthPassword(e.target.value)}
+            placeholder="Create password"
+            className={`${inputClass} pr-10`}
+          />
+          <button
+            type="button"
+            onClick={() => setShowPassword((v) => !v)}
+            aria-label={showPassword ? "Hide password" : "Show password"}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-white/55 hover:text-white"
+          >
+            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          </button>
+        </div>
+        <div className="relative">
+          <input
+            type={showPasswordConfirm ? "text" : "password"}
+            required
+            minLength={8}
+            value={authPasswordConfirm}
+            onChange={(e) => setAuthPasswordConfirm(e.target.value)}
+            placeholder="Confirm password"
+            className={`${inputClass} pr-10`}
+          />
+          <button
+            type="button"
+            onClick={() => setShowPasswordConfirm((v) => !v)}
+            aria-label={showPasswordConfirm ? "Hide password" : "Show password"}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-white/55 hover:text-white"
+          >
+            {showPasswordConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          </button>
+        </div>
+        <div className="rounded-xl bg-white/[0.04] p-2.5 text-[11.5px] text-white/65 space-y-1">
+          <p className={passwordChecks.minLength ? "text-emerald-300" : ""}>
+            {passwordChecks.minLength ? "✓" : "•"} At least 8 characters
+          </p>
+          <p className={passwordChecks.hasLetter ? "text-emerald-300" : ""}>
+            {passwordChecks.hasLetter ? "✓" : "•"} Letters (A–Z, a–z)
+          </p>
+          <p className={passwordChecks.hasDigit ? "text-emerald-300" : ""}>
+            {passwordChecks.hasDigit ? "✓" : "•"} Digits (0–9)
+          </p>
+          <p className={passwordChecks.hasSpecial ? "text-emerald-300" : ""}>
+            {passwordChecks.hasSpecial ? "✓" : "•"} Special character (! @ # $ % ^ &amp; * _ + - =)
+          </p>
+          <p className="pt-1 text-[11px] font-medium text-amber-300/90">
+            Important: Please do not forget your password — you&apos;ll need it to sign in on other devices.
+          </p>
+        </div>
+      </div>
     );
   };
 
@@ -2783,7 +2923,7 @@ export default function App() {
                   ? "Sign in to Music"
                   : signupStep === "email"
                     ? "Create your account"
-                    : signupStep === "otp"
+                    : signupStep === "awaiting_confirm"
                       ? "Check your email"
                       : "Set your password"}
               </h1>

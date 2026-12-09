@@ -357,9 +357,49 @@
         banner.textContent = text;
       };
 
+      const deliverSessionToApp = async (accessToken, refreshToken, port) => {
+        let delivered = false;
+        if (port && accessToken && refreshToken) {
+          try {
+            const res = await fetch(`http://127.0.0.1:${encodeURIComponent(port)}/auth/callback`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ access_token: accessToken, refresh_token: refreshToken }),
+            });
+            delivered = res.ok;
+          } catch {
+            delivered = false;
+          }
+        }
+        if (delivered) {
+          showBanner("Email confirmed! Go back to the Music app to set your password and finish signing up.");
+          return;
+        }
+        showBanner("Email confirmed! Go back to the Music app to set your password.");
+        if (accessToken && refreshToken && banner) {
+          const key = btoa(JSON.stringify({ a: accessToken, r: refreshToken }));
+          const wrap = document.createElement("div");
+          wrap.style.marginTop = "10px";
+          const btn = document.createElement("button");
+          btn.textContent = "Copy Confirmation Key (if app didn't auto-continue)";
+          btn.style.cssText = "padding:8px 14px;border-radius:999px;border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.14);color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;";
+          btn.onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(key);
+              btn.textContent = "Copied! Paste it in the Music app";
+            } catch {
+              prompt("Copy this confirmation key and paste it in the Music app:", key);
+            }
+          };
+          wrap.appendChild(btn);
+          banner.appendChild(wrap);
+        }
+      };
+
       try {
         const searchParams = new URLSearchParams(window.location.search);
         const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        const port = searchParams.get("port");
         const errDesc =
           hashParams.get("error_description") ||
           searchParams.get("error_description") ||
@@ -367,6 +407,8 @@
           searchParams.get("error");
         const tokenHash = searchParams.get("token_hash");
         const verifyType = searchParams.get("type") || hashParams.get("type");
+        const accessToken = hashParams.get("access_token");
+        const refreshToken = hashParams.get("refresh_token");
 
         if (errDesc) {
           showBanner(`Verification issue: ${errDesc.replace(/\+/g, " ")}`, true);
@@ -382,19 +424,20 @@
             body: JSON.stringify({ token_hash: tokenHash, type: verifyType }),
           });
           if (res.ok) {
-            showBanner("Email confirmed! You can now return to the Music app and sign in.");
+            const data = await res.json().catch(() => ({}));
+            await deliverSessionToApp(data.access_token, data.refresh_token, port);
           } else {
             const data = await res.json().catch(() => ({}));
             showBanner(`Verification failed: ${data.msg || data.error_description || res.statusText}`, true);
           }
           history.replaceState(null, "", window.location.pathname);
         } else if (
-          hashParams.has("access_token") ||
+          accessToken ||
           searchParams.has("code") ||
           verifyType === "signup" ||
           verifyType === "email"
         ) {
-          showBanner("Email confirmed! You can now return to the Music app and sign in.");
+          await deliverSessionToApp(accessToken, refreshToken, port);
           history.replaceState(null, "", window.location.pathname);
         }
       } catch {
