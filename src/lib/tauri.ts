@@ -65,6 +65,16 @@ export async function getStreamUrl(videoId: string): Promise<string> {
   return invoke<string>("get_stream_url", { videoId });
 }
 
+const prefetchedIds = new Set<string>();
+
+export function prefetchStream(videoId: string): void {
+  if (!isTauri() || !videoId || prefetchedIds.has(videoId)) return;
+  prefetchedIds.add(videoId);
+  invoke("prefetch_stream", { videoId }).catch(() => {
+    prefetchedIds.delete(videoId);
+  });
+}
+
 export async function fetchLyrics(track: Track): Promise<LyricsResult> {
   return invoke<LyricsResult>("get_lyrics", { track });
 }

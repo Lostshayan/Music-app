@@ -1,37 +1,71 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Router,
 };
-use tokio::sync::Mutex;
+use futures_util::stream;
+use futures_util::StreamExt;
+use tokio::sync::{Mutex, Notify};
 
 use crate::innertube::{self, ResolvedStream};
 
 const CACHE_TTL: Duration = Duration::from_secs(20 * 60);
+const HEAD_BYTES: usize = 512 * 1024; // Pre-buffer first 512 KiB (~32s of 128kbps AAC)
+const MAX_HEAD_ENTRIES: usize = 12;
+
+#[derive(Clone)]
+pub struct CachedStream {
+    pub resolved: ResolvedStream,
+    pub resolved_at: Instant,
+    pub head: Option<Bytes>,
+    pub total_size: Option<u64>,
+}
 
 #[derive(Clone)]
 pub struct ProxyState {
     pub http: reqwest::Client,
     pub visitor_data: Arc<Mutex<String>>,
-    pub cache: Arc<Mutex<HashMap<String, (ResolvedStream, Instant)>>>,
+    pub cache: Arc<Mutex<HashMap<String, CachedStream>>>,
+    pub head_order: Arc<Mutex<VecDeque<String>>>,
+    pub inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+}
+
+impl ProxyState {
+    pub fn new(http: reqwest::Client) -> Self {
+        Self {
+            http,
+            visitor_data: Arc::new(Mutex::new(String::new())),
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            head_order: Arc::new(Mutex::new(VecDeque::new())),
+            inflight: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
 }
 
 pub async fn start(state: ProxyState) -> u16 {
     let app = Router::new()
         .route("/stream/{video_id}", get(stream_handler))
-        .with_state(state);
+        .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("failed to bind local stream proxy");
     let port = listener.local_addr().unwrap().port();
+
+    // Pre-warm visitorData and TLS connection on startup
+    tokio::spawn(async move {
+        let vd = innertube::fetch_visitor_data(&state.http).await;
+        if !vd.is_empty() {
+            *state.visitor_data.lock().await = vd;
+        }
+    });
 
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -40,28 +74,142 @@ pub async fn start(state: ProxyState) -> u16 {
     port
 }
 
-async fn get_or_resolve(state: &ProxyState, video_id: &str) -> anyhow::Result<ResolvedStream> {
+async fn get_or_resolve(state: &ProxyState, video_id: &str) -> anyhow::Result<CachedStream> {
+    loop {
+        if let Some(entry) = state.cache.lock().await.get(video_id).cloned() {
+            if entry.resolved_at.elapsed() < CACHE_TTL {
+                return Ok(entry);
+            }
+        }
+
+        // Deduplicate concurrent resolves for the same video_id
+        let notify = {
+            let mut inflight = state.inflight.lock().await;
+            if let Some(existing) = inflight.get(video_id) {
+                Some((existing.clone(), false))
+            } else {
+                let n = Arc::new(Notify::new());
+                inflight.insert(video_id.to_owned(), n.clone());
+                Some((n, true))
+            }
+        };
+
+        if let Some((n, is_owner)) = notify {
+            if !is_owner {
+                n.notified().await;
+                continue;
+            }
+
+            let res = async {
+                let vd = {
+                    let mut guard = state.visitor_data.lock().await;
+                    if guard.is_empty() {
+                        *guard = innertube::fetch_visitor_data(&state.http).await;
+                    }
+                    guard.clone()
+                };
+                let resolved = innertube::resolve_audio(&state.http, video_id, &vd).await?;
+                let total_size = resolved.content_length;
+                let entry = CachedStream {
+                    resolved,
+                    resolved_at: Instant::now(),
+                    head: None,
+                    total_size,
+                };
+                state
+                    .cache
+                    .lock()
+                    .await
+                    .insert(video_id.to_owned(), entry.clone());
+                Ok::<_, anyhow::Error>(entry)
+            }
+            .await;
+
+            state.inflight.lock().await.remove(video_id);
+            n.notify_waiters();
+            return res;
+        }
+    }
+}
+
+/// Resolves the stream URL and pre-buffers the opening 512 KiB in RAM for instant start.
+pub async fn prefetch(state: &ProxyState, video_id: &str) -> anyhow::Result<()> {
+    let entry = get_or_resolve(state, video_id).await?;
+    if entry.head.is_some() {
+        return Ok(());
+    }
+
+    let end = HEAD_BYTES.saturating_sub(1);
+    let resp = state
+        .http
+        .get(&entry.resolved.url)
+        .header(reqwest::header::USER_AGENT, &entry.resolved.user_agent)
+        .header(reqwest::header::RANGE, format!("bytes=0-{end}"))
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        return Ok(());
+    }
+
+    let total_size = parse_total_size(resp.headers()).or(entry.total_size);
+    let bytes = resp.bytes().await?;
+    if bytes.is_empty() {
+        return Ok(());
+    }
+
     {
-        let cache = state.cache.lock().await;
-        if let Some((stream, at)) = cache.get(video_id) {
-            if at.elapsed() < CACHE_TTL {
-                return Ok(stream.clone());
+        let mut cache = state.cache.lock().await;
+        if let Some(c) = cache.get_mut(video_id) {
+            c.head = Some(bytes);
+            if total_size.is_some() {
+                c.total_size = total_size;
             }
         }
     }
 
-    let vd = {
-        let mut guard = state.visitor_data.lock().await;
-        if guard.is_empty() {
-            *guard = innertube::fetch_visitor_data(&state.http).await;
+    // Evict oldest head buffers if over cap
+    let mut order = state.head_order.lock().await;
+    order.retain(|id| id != video_id);
+    order.push_back(video_id.to_owned());
+    while order.len() > MAX_HEAD_ENTRIES {
+        if let Some(old_id) = order.pop_front() {
+            if let Some(c) = state.cache.lock().await.get_mut(&old_id) {
+                c.head = None;
+            }
         }
-        guard.clone()
-    };
+    }
 
-    let stream = innertube::resolve_audio(&state.http, video_id, &vd).await?;
-    let mut cache = state.cache.lock().await;
-    cache.insert(video_id.to_owned(), (stream.clone(), Instant::now()));
-    Ok(stream)
+    Ok(())
+}
+
+fn parse_total_size(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    if let Some(cr) = headers
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some((_, total)) = cr.split_once('/') {
+            if let Ok(n) = total.trim().parse::<u64>() {
+                return Some(n);
+            }
+        }
+    }
+    headers
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+}
+
+fn parse_range(range_hdr: Option<&str>) -> Option<(u64, Option<u64>)> {
+    let s = range_hdr?.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = s.split_once('-')?;
+    let start = start_s.parse::<u64>().ok()?;
+    let end = if end_s.is_empty() {
+        None
+    } else {
+        Some(end_s.parse::<u64>().ok()?)
+    };
+    Some((start, end))
 }
 
 async fn stream_handler(
@@ -69,19 +217,87 @@ async fn stream_handler(
     State(state): State<ProxyState>,
     headers: HeaderMap,
 ) -> Response {
-    let resolved = match get_or_resolve(&state, &video_id).await {
+    let entry = match get_or_resolve(&state, &video_id).await {
         Ok(s) => s,
         Err(err) => {
             return (StatusCode::BAD_GATEWAY, format!("Stream error: {err}")).into_response();
         }
     };
 
+    let range_str = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let parsed_range = parse_range(range_str);
+
+    // Fast path: serve directly from pre-buffered head bytes in RAM (< 1ms)
+    if let Some(ref head) = entry.head {
+        let head_len = head.len() as u64;
+        let total = entry.total_size.unwrap_or(head_len);
+
+        // Case 1: WebKit probe like `bytes=0-1` or any sub-range fully inside `head`
+        if let Some((start, Some(end))) = parsed_range {
+            if start <= end && end < head_len {
+                let slice = head.slice((start as usize)..=(end as usize));
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::CONTENT_TYPE, &entry.resolved.mime_type)
+                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                    .header(
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{total}"),
+                    )
+                    .body(Body::from(slice))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+        }
+
+        // Case 2: Open-ended `bytes=0-` or no Range header -> yield `head` immediately, then chain tail
+        let is_from_zero_open = matches!(parsed_range, None | Some((0, None)));
+        if is_from_zero_open && total > head_len {
+            let head_chunk = head.clone();
+            if let Ok(tail_resp) = state
+                .http
+                .get(&entry.resolved.url)
+                .header(reqwest::header::USER_AGENT, &entry.resolved.user_agent)
+                .header(reqwest::header::RANGE, format!("bytes={head_len}-"))
+                .send()
+                .await
+            {
+                if tail_resp.status().is_success() {
+                    let status = if parsed_range.is_some() {
+                        StatusCode::PARTIAL_CONTENT
+                    } else {
+                        StatusCode::OK
+                    };
+                    let mut builder = Response::builder()
+                        .status(status)
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(header::CONTENT_TYPE, &entry.resolved.mime_type)
+                        .header(header::CONTENT_LENGTH, total.to_string());
+                    if parsed_range.is_some() {
+                        builder = builder.header(
+                            header::CONTENT_RANGE,
+                            format!("bytes 0-{}/{total}", total - 1),
+                        );
+                    }
+                    let combined = stream::once(async move { Ok::<Bytes, reqwest::Error>(head_chunk) })
+                        .chain(tail_resp.bytes_stream());
+                    return builder
+                        .body(Body::from_stream(combined))
+                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+            }
+        }
+    }
+
+    // Standard upstream stream path
     let mut req = state
         .http
-        .get(&resolved.url)
-        .header(reqwest::header::USER_AGENT, &resolved.user_agent);
+        .get(&entry.resolved.url)
+        .header(reqwest::header::USER_AGENT, &entry.resolved.user_agent);
 
-    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+    if let Some(range) = range_str {
         req = req.header(reqwest::header::RANGE, range);
     }
 
@@ -101,9 +317,9 @@ async fn stream_handler(
             Ok(fresh) => {
                 let mut retry = state
                     .http
-                    .get(&fresh.url)
-                    .header(reqwest::header::USER_AGENT, &fresh.user_agent);
-                if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                    .get(&fresh.resolved.url)
+                    .header(reqwest::header::USER_AGENT, &fresh.resolved.user_agent);
+                if let Some(range) = range_str {
                     retry = retry.header(reqwest::header::RANGE, range);
                 }
                 match retry.send().await {
@@ -122,7 +338,7 @@ async fn stream_handler(
         .status(status)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_TYPE, resolved.mime_type);
+        .header(header::CONTENT_TYPE, entry.resolved.mime_type);
 
     if let Some(len) = upstream.headers().get(reqwest::header::CONTENT_LENGTH) {
         if let Ok(v) = len.to_str() {
