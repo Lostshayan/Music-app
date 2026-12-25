@@ -326,7 +326,7 @@
       primary.textContent = osNames[os];
 
       try {
-        const res = await fetch("https://api.github.com/repos/Lostshayan/Music-app/releases/latest");
+        const res = await fetch("https://api.github.com/repos/Lostshayan/Music-app/releases/latest", { cache: "no-store" });
         if (!res.ok) throw new Error("No release yet");
         const rel = await res.json();
         label.textContent = `Latest version: ${rel.tag_name}`;

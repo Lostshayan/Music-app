@@ -42,17 +42,20 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
 
-      - name: Initialize & Build Signed Android APK
+      - name: Initialize & Build Release Android APK
         run: |
           npx tauri android init
-          npx tauri android build --apk --debug --target aarch64
+          npx tauri android build --apk --target aarch64
 
-      - name: Verify & Rename APK
+      - name: Align, Sign & Verify APK
         run: |
-          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
-          echo "Found APK: $APK"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$APK"
-          cp "$APK" Music-android-arm64.apk
+          RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Found raw APK: $RAW_APK"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          keytool -genkeypair -v -keystore /tmp/release.jks -alias music -keyalg RSA -keysize 2048 -validity 10000 -storepass android123 -keypass android123 -dname "CN=Music,O=Music,C=US"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" /tmp/aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks /tmp/release.jks --ks-key-alias music --ks-pass pass:android123 --key-pass pass:android123 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out Music-android-arm64.apk /tmp/aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose Music-android-arm64.apk
 
       - name: Upload APK to Release
         uses: softprops/action-gh-release@v2
