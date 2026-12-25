@@ -42,6 +42,7 @@ import {
   fetchHomeFeed,
   fetchLyrics,
   fetchRadio,
+  fetchSearchSuggestions,
   fetchSponsorBlock,
   getStreamUrl,
   highResThumb,
@@ -96,7 +97,11 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [activeMood, setActiveMood] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<Track[]>([]);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestedHits, setSuggestedHits] = useState<Track[]>([]);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [searching, setSearching] = useState(false);
+  const searchSeqRef = useRef(0);
 
   // Playback & Queue
   const [queue, setQueue] = useState<Track[]>([]);
@@ -415,44 +420,97 @@ export default function App() {
     navigator.mediaSession.setActionHandler("nexttrack", handleNext);
   }, [currentTrack, handleNext, handlePrev, togglePlayPause]);
 
-  const runSearch = async (term: string) => {
-    const q = term.trim();
-    if (!q) return;
+  // Global Spacebar play/pause shortcut (ignored when typing in inputs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      togglePlayPause();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [togglePlayPause]);
 
-    const ytId = extractYouTubeId(q);
-    if (ytId) {
-      const directTrack: Track = {
-        id: ytId,
-        title: `YouTube Track (${ytId})`,
-        artist: "Direct Link",
-        thumb: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
-      };
-      await playTrack(directTrack);
+  const runSearch = useCallback(
+    async (term: string, switchTab = true) => {
+      const q = term.trim();
+      if (!q) return;
+
+      const ytId = extractYouTubeId(q);
+      if (ytId) {
+        const directTrack: Track = {
+          id: ytId,
+          title: `YouTube Track (${ytId})`,
+          artist: "Direct Link",
+          thumb: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+        };
+        await playTrack(directTrack);
+        return;
+      }
+
+      if (!inTauri) {
+        if (switchTab) showToast("Search requires the Tauri desktop shell.");
+        return;
+      }
+
+      const seq = ++searchSeqRef.current;
+      if (switchTab) {
+        setNowPlayingOpen(false);
+        setTab("search");
+      }
+      setSearching(true);
+      try {
+        const [results, sug] = await Promise.all([
+          searchSongs(q),
+          fetchSearchSuggestions(q).catch(() => ({ suggestions: [], hits: [] })),
+        ]);
+        if (seq !== searchSeqRef.current) return;
+        setSearchResults(results);
+        setSuggestions(sug.suggestions);
+        setSuggestedHits(sug.hits);
+        results.slice(0, 2).forEach((t) => prefetchStream(t.id));
+      } catch (err) {
+        if (seq === searchSeqRef.current && switchTab) {
+          showToast(`Search failed: ${err}`);
+        }
+      } finally {
+        if (seq === searchSeqRef.current) setSearching(false);
+      }
+    },
+    [inTauri, playTrack, showToast]
+  );
+
+  // Live debounced search + recommendations as user types
+  useEffect(() => {
+    const q = query.trim();
+    if (!q || extractYouTubeId(q)) {
+      setSuggestions([]);
+      setSuggestedHits([]);
       return;
     }
+    if (!inTauri || q.length < 2) return;
 
-    if (!inTauri) {
-      showToast("Search requires the Tauri desktop shell.");
-      return;
-    }
-
-    setNowPlayingOpen(false);
-    setTab("search");
-    setSearching(true);
-    try {
-      const results = await searchSongs(q);
-      setSearchResults(results);
-    } catch (err) {
-      showToast(`Search failed: ${err}`);
-    } finally {
-      setSearching(false);
-    }
-  };
+    const timer = setTimeout(() => {
+      runSearch(q, true);
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [inTauri, query, runSearch]);
 
   const handleSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setActiveMood(null);
-    await runSearch(query);
+    setSearchFocused(false);
+    await runSearch(query, true);
   };
 
   const handleMoodClick = async (mood: string) => {
@@ -697,10 +755,85 @@ export default function App() {
                 <input
                   type="text"
                   value={query}
+                  onFocus={() => setSearchFocused(true)}
+                  onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search songs, albums, artists"
-                  className="apple-glass-pill w-full rounded-full py-1.5 pl-9 pr-4 text-[13px] text-white placeholder-white/50 outline-none transition focus:bg-white/[0.14] focus:ring-1 focus:ring-white/30"
+                  className="apple-glass-pill w-full rounded-full py-1.5 pl-9 pr-8 text-[13px] text-white placeholder-white/50 outline-none transition focus:bg-white/[0.14] focus:ring-1 focus:ring-white/30"
                 />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery("");
+                      setSuggestions([]);
+                      setSuggestedHits([]);
+                      setSearchResults([]);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-white/45 hover:text-white"
+                    aria-label="Clear search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                {/* Search Recommendations Dropdown */}
+                {searchFocused &&
+                  query.trim().length >= 2 &&
+                  (suggestions.length > 0 || suggestedHits.length > 0) && (
+                    <div className="apple-glass-modal absolute left-0 right-0 top-10 z-50 overflow-hidden rounded-2xl p-2">
+                      {suggestions.slice(0, 5).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setQuery(s);
+                            setSearchFocused(false);
+                            runSearch(s, true);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-white/85 transition hover:bg-white/[0.1] hover:text-white"
+                        >
+                          <Search className="h-3.5 w-3.5 shrink-0 text-white/45" />
+                          <span className="truncate">{s}</span>
+                        </button>
+                      ))}
+                      {suggestedHits.length > 0 && (
+                        <div className="mt-1 border-t border-white/10 pt-1">
+                          {suggestedHits.slice(0, 2).map((hit) => (
+                            <button
+                              key={hit.id}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setSearchFocused(false);
+                                playTrack(hit);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-1.5 text-left transition hover:bg-white/[0.1]"
+                            >
+                              {hit.thumb && (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={highResThumb(hit.thumb, 120)}
+                                  alt=""
+                                  className="h-8 w-8 rounded-md object-cover"
+                                />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-[12.5px] font-medium text-white">
+                                  {hit.title}
+                                </p>
+                                <p className="truncate text-[11px] text-white/55">
+                                  {hit.artist}
+                                </p>
+                              </div>
+                              <Play className="h-3.5 w-3.5 shrink-0 fill-current text-white/60" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
               </form>
             </div>
 
@@ -989,19 +1122,45 @@ export default function App() {
             )}
 
             {tab === "search" && (
-              <div className="pt-2">
-                <h1 className="mb-4 text-[24px] font-bold tracking-tight">
-                  {query ? `Results for "${query}"` : "Search"}
-                </h1>
-                {searching ? (
-                  <div className="flex h-48 items-center justify-center text-white/60">
-                    <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                    Searching YouTube Music...
+              <div className="space-y-4 pt-2">
+                <div className="flex items-center gap-3">
+                  <h1 className="text-[24px] font-bold tracking-tight">
+                    {query ? `Results for "${query}"` : "Search"}
+                  </h1>
+                  {searching && (
+                    <Loader2 className="h-4 w-4 animate-spin text-white/60" />
+                  )}
+                </div>
+
+                {suggestions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {suggestions.slice(0, 6).map((s) => (
+                      <button
+                        key={s}
+                        onClick={() => {
+                          setQuery(s);
+                          runSearch(s, true);
+                        }}
+                        className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] text-white/80 transition hover:bg-white/[0.16] hover:text-white"
+                      >
+                        <Search className="h-3 w-3 text-white/45" />
+                        {s}
+                      </button>
+                    ))}
                   </div>
-                ) : searchResults.length === 0 ? (
-                  <p className="text-[13px] text-white/55">
-                    Type a song, artist, or paste a YouTube link in the top search bar.
-                  </p>
+                )}
+
+                {searchResults.length === 0 ? (
+                  searching ? (
+                    <div className="flex h-48 items-center justify-center text-white/60">
+                      <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                      Searching YouTube Music...
+                    </div>
+                  ) : (
+                    <p className="text-[13px] text-white/55">
+                      Start typing a song, artist, or paste a YouTube link in the top search bar.
+                    </p>
+                  )
                 ) : (
                   <TrackList
                     tracks={searchResults}

@@ -5,7 +5,7 @@ mod ytm;
 
 use tauri::State;
 
-use model::{LyricsResult, Shelf, SponsorSegment, Track};
+use model::{LyricsResult, SearchSuggestions, Shelf, SponsorSegment, Track};
 use proxy::ProxyState;
 
 struct AppState {
@@ -17,6 +17,16 @@ struct AppState {
 #[tauri::command]
 async fn search_songs(state: State<'_, AppState>, query: String) -> Result<Vec<Track>, String> {
     ytm::search_songs(&state.http, &query)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_suggestions(
+    state: State<'_, AppState>,
+    input: String,
+) -> Result<SearchSuggestions, String> {
+    ytm::search_suggestions(&state.http, &input)
         .await
         .map_err(|e| e.to_string())
 }
@@ -85,6 +95,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             search_songs,
+            search_suggestions,
             home_feed,
             get_radio,
             get_stream_url,

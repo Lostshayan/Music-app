@@ -26,6 +26,11 @@ export interface LyricsResult {
   plain?: string | null;
 }
 
+export interface SearchSuggestions {
+  suggestions: string[];
+  hits: Track[];
+}
+
 export function highResThumb(url?: string | null, size = 800): string | undefined {
   if (!url) return undefined;
   if (url.includes("googleusercontent.com") || url.includes("ggpht.com")) {
@@ -55,6 +60,10 @@ export async function fetchHomeFeed(): Promise<Shelf[]> {
 
 export async function searchSongs(query: string): Promise<Track[]> {
   return invoke<Track[]>("search_songs", { query });
+}
+
+export async function fetchSearchSuggestions(input: string): Promise<SearchSuggestions> {
+  return invoke<SearchSuggestions>("search_suggestions", { input });
 }
 
 export async function fetchRadio(videoId: string): Promise<Track[]> {
