@@ -32,6 +32,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Snowflake,
   Trash2,
   User as UserIcon,
   Volume2,
@@ -40,6 +41,7 @@ import {
 } from "lucide-react";
 import type { User } from "@supabase/supabase-js";
 import { AppLogo } from "@/components/AppLogo";
+import { PlayerBarSnow, SnowOverlay } from "@/components/SnowEffect";
 import { activeLyricIndex, LyricLine, parseLrc } from "@/lib/lrc";
 import { supabase } from "@/lib/supabase";
 import {
@@ -141,6 +143,7 @@ export default function App() {
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [segments, setSegments] = useState<SponsorSegment[]>([]);
   const [sponsorBlockEnabled, setSponsorBlockEnabled] = useState(true);
+  const [snowEnabled, setSnowEnabled] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -152,6 +155,18 @@ export default function App() {
     () => playlists.find((p) => p.id === selectedPlaylistId) ?? null,
     [playlists, selectedPlaylistId]
   );
+
+  const toggleSnow = useCallback(() => {
+    setSnowEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("ytm_next_snow", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -185,6 +200,8 @@ export default function App() {
       if (savedLiked) setLiked(JSON.parse(savedLiked));
       const savedPlaylists = localStorage.getItem("ytm_next_playlists");
       if (savedPlaylists) setPlaylists(JSON.parse(savedPlaylists));
+      const savedSnow = localStorage.getItem("ytm_next_snow");
+      if (savedSnow !== null) setSnowEnabled(savedSnow === "true");
     } catch {
       // ignore
     }
@@ -686,6 +703,9 @@ export default function App() {
         )}
         <div className="absolute inset-0 bg-black/20" />
       </div>
+
+      {/* Falling Snow Particles */}
+      <SnowOverlay enabled={snowEnabled} />
 
       {/* Main Window Area (Sidebar + Content) */}
       <div className="relative z-10 flex min-h-0 flex-1">
@@ -1481,6 +1501,23 @@ export default function App() {
                     />
                   </label>
                 </div>
+
+                <div className="apple-glass-surface rounded-2xl p-4">
+                  <label className="flex cursor-pointer items-center justify-between gap-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">Winter Snow</p>
+                      <p className="text-[12px] text-white/60">
+                        Falling snow and frost on the music player bar.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={snowEnabled}
+                      onChange={toggleSnow}
+                      className="h-4 w-4 accent-white"
+                    />
+                  </label>
+                </div>
               </div>
             )}
           </main>
@@ -1782,6 +1819,7 @@ export default function App() {
 
       {/* Bottom Apple-Grade Glassmorphic Player Bar (Desktop) */}
       <footer className="apple-glass-bar relative z-40 hidden h-[68px] shrink-0 items-center justify-between px-5 md:flex">
+        <PlayerBarSnow enabled={snowEnabled} />
         {/* Top-edge full-width seekbar */}
         <div className="group/seek absolute inset-x-0 -top-[2px] h-[5px] cursor-pointer">
           <div className="h-[2px] w-full bg-white/15 transition-all group-hover/seek:h-[4px]">
@@ -1977,6 +2015,17 @@ export default function App() {
             title="Queue"
           >
             <ListMusic className="h-4 w-4" />
+          </button>
+          <button
+            onClick={toggleSnow}
+            className={`rounded-lg p-1.5 transition ${
+              snowEnabled
+                ? "apple-glass-pill text-sky-200"
+                : "text-white/45 hover:bg-white/10 hover:text-white"
+            }`}
+            title={snowEnabled ? "Hide snow" : "Show snow"}
+          >
+            <Snowflake className="h-4 w-4" />
           </button>
         </div>
       </footer>
