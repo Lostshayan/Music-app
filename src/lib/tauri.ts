@@ -1,0 +1,66 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Track {
+  id: string;
+  title: string;
+  artist: string;
+  album?: string | null;
+  duration?: string | null;
+  durationSecs?: number | null;
+  thumb?: string | null;
+}
+
+export interface Shelf {
+  title: string;
+  tracks: Track[];
+}
+
+export interface SponsorSegment {
+  start: number;
+  end: number;
+  category: string;
+}
+
+export interface LyricsResult {
+  synced?: string | null;
+  plain?: string | null;
+}
+
+export function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function extractYouTubeId(input: string): string | null {
+  const trimmed = input.trim();
+  const shortMatch = trimmed.match(/youtu\.be\/([A-Za-z0-9_-]{11})/);
+  if (shortMatch) return shortMatch[1];
+  const watchMatch = trimmed.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+  if (watchMatch) return watchMatch[1];
+  const pathMatch = trimmed.match(/\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{11})/);
+  if (pathMatch) return pathMatch[1];
+  return null;
+}
+
+export async function fetchHomeFeed(): Promise<Shelf[]> {
+  return invoke<Shelf[]>("home_feed");
+}
+
+export async function searchSongs(query: string): Promise<Track[]> {
+  return invoke<Track[]>("search_songs", { query });
+}
+
+export async function fetchRadio(videoId: string): Promise<Track[]> {
+  return invoke<Track[]>("get_radio", { videoId });
+}
+
+export async function getStreamUrl(videoId: string): Promise<string> {
+  return invoke<string>("get_stream_url", { videoId });
+}
+
+export async function fetchLyrics(track: Track): Promise<LyricsResult> {
+  return invoke<LyricsResult>("get_lyrics", { track });
+}
+
+export async function fetchSponsorBlock(videoId: string): Promise<SponsorSegment[]> {
+  return invoke<SponsorSegment[]>("get_sponsorblock", { videoId });
+}
