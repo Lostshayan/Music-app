@@ -128,6 +128,7 @@ export default function App() {
 
   // Library & Playlists
   const [liked, setLiked] = useState<Track[]>([]);
+  const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
@@ -208,6 +209,8 @@ export default function App() {
       if (savedLiked) setLiked(JSON.parse(savedLiked));
       const savedPlaylists = localStorage.getItem("ytm_next_playlists");
       if (savedPlaylists) setPlaylists(JSON.parse(savedPlaylists));
+      const savedRecent = localStorage.getItem("ytm_next_recent");
+      if (savedRecent) setRecentlyPlayed(JSON.parse(savedRecent));
       const savedSnow = localStorage.getItem("ytm_next_snow");
       if (savedSnow !== null) setSnowEnabled(savedSnow === "true");
     } catch {
@@ -442,6 +445,15 @@ export default function App() {
           }
         }
         setIsPlaying(true);
+        setRecentlyPlayed((prev) => {
+          const next = [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 20);
+          try {
+            localStorage.setItem("ytm_next_recent", JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
       } catch (err) {
         setIsPlaying(false);
         showToast(`Playback failed: ${err}`);
@@ -545,17 +557,65 @@ export default function App() {
     if (!currentTrack || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
       return;
     }
+    const thumb = currentTrack.thumb
+      ? highResThumb(currentTrack.thumb, 512) ?? currentTrack.thumb
+      : undefined;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: currentTrack.title,
       artist: currentTrack.artist,
       album: currentTrack.album ?? undefined,
-      artwork: currentTrack.thumb ? [{ src: highResThumb(currentTrack.thumb, 512) ?? currentTrack.thumb }] : [],
+      artwork: thumb ? [{ src: thumb, sizes: "512x512", type: "image/jpeg" }] : [],
     });
+    navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
     navigator.mediaSession.setActionHandler("play", togglePlayPause);
     navigator.mediaSession.setActionHandler("pause", togglePlayPause);
     navigator.mediaSession.setActionHandler("previoustrack", handlePrev);
     navigator.mediaSession.setActionHandler("nexttrack", handleNext);
-  }, [currentTrack, handleNext, handlePrev, togglePlayPause]);
+    navigator.mediaSession.setActionHandler("seekto", (details) => {
+      if (details.seekTime !== undefined && audioRef.current) {
+        audioRef.current.currentTime = details.seekTime;
+        setCurrentTime(details.seekTime);
+      }
+    });
+  }, [currentTrack, handleNext, handlePrev, isPlaying, togglePlayPause]);
+
+  // Android hardware/gesture Back button support via History API
+  const hasSubView = Boolean(
+    playlistPickerTrack ||
+      lyricsExpanded ||
+      nowPlayingOpen ||
+      selectedPlaylistId ||
+      tab !== "home"
+  );
+  const backSentinelRef = useRef(false);
+
+  useEffect(() => {
+    if (hasSubView && !backSentinelRef.current) {
+      window.history.pushState({ ytmSubView: true }, "");
+      backSentinelRef.current = true;
+    } else if (!hasSubView) {
+      backSentinelRef.current = false;
+    }
+  }, [hasSubView]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      backSentinelRef.current = false;
+      if (playlistPickerTrack) {
+        setPlaylistPickerTrack(null);
+      } else if (lyricsExpanded) {
+        setLyricsExpanded(false);
+      } else if (nowPlayingOpen) {
+        setNowPlayingOpen(false);
+      } else if (selectedPlaylistId) {
+        setSelectedPlaylistId(null);
+      } else if (tab !== "home") {
+        setTab("home");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [lyricsExpanded, nowPlayingOpen, playlistPickerTrack, selectedPlaylistId, tab]);
 
   // Global Spacebar play/pause shortcut (ignored when typing in inputs)
   useEffect(() => {
@@ -1024,6 +1084,72 @@ export default function App() {
                     );
                   })}
                 </div>
+
+                {/* Recently Played Shelf (All Platforms) */}
+                {recentlyPlayed.length > 0 && (
+                  <ShelfCarousel
+                    shelf={{ title: "Recently Played", tracks: recentlyPlayed }}
+                    onPlay={(track) => playTrack(track, recentlyPlayed)}
+                  />
+                )}
+
+                {/* User Playlists Shelf (All Platforms) */}
+                {playlists.length > 0 && (
+                  <section>
+                    <h2 className="mb-3 text-[20px] font-bold tracking-tight text-white">
+                      Your Playlists
+                    </h2>
+                    <div
+                      className="flex gap-4 overflow-x-auto pb-2"
+                      style={{ scrollbarWidth: "none" }}
+                    >
+                      {playlists.map((pl) => (
+                        <div
+                          key={pl.id}
+                          onClick={() => {
+                            setSelectedPlaylistId(pl.id);
+                            setTab("library");
+                          }}
+                          className="group w-40 shrink-0 cursor-pointer"
+                        >
+                          <div className="apple-glass-surface relative aspect-square overflow-hidden rounded-2xl">
+                            {pl.tracks[0]?.thumb ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={highResThumb(pl.tracks[0].thumb, 400)}
+                                alt={pl.name}
+                                className="h-full w-full object-cover transition duration-300 group-hover:scale-105 group-hover:brightness-75"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center">
+                                <Music2 className="h-10 w-10 text-white/35" />
+                              </div>
+                            )}
+                            {pl.tracks.length > 0 && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  playTrack(pl.tracks[0], pl.tracks);
+                                }}
+                                className="absolute bottom-2.5 right-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-white text-black opacity-0 shadow-xl transition duration-200 group-hover:opacity-100"
+                                title="Play playlist"
+                              >
+                                <Play className="h-4 w-4 translate-x-0.5 fill-current" />
+                              </button>
+                            )}
+                          </div>
+                          <p className="mt-2 truncate text-[13px] font-semibold text-white">
+                            {pl.name}
+                          </p>
+                          <p className="truncate text-[12px] text-white/55">
+                            {pl.tracks.length}{" "}
+                            {pl.tracks.length === 1 ? "song" : "songs"}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
                 {homeLoading ? (
                   <div className="flex h-64 items-center justify-center text-white/65">
