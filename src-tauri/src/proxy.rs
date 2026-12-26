@@ -74,7 +74,7 @@ pub async fn start(state: ProxyState) -> u16 {
     port
 }
 
-async fn get_or_resolve(state: &ProxyState, video_id: &str) -> anyhow::Result<CachedStream> {
+pub async fn get_or_resolve(state: &ProxyState, video_id: &str) -> anyhow::Result<CachedStream> {
     loop {
         if let Some(entry) = state.cache.lock().await.get(video_id).cloned() {
             if entry.resolved_at.elapsed() < CACHE_TTL {

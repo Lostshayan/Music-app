@@ -47,8 +47,14 @@ async fn get_radio(state: State<'_, AppState>, video_id: String) -> Result<Vec<T
 }
 
 #[tauri::command]
-fn get_stream_url(state: State<'_, AppState>, video_id: String) -> String {
-    format!("http://127.0.0.1:{}/stream/{}", state.proxy_port, video_id)
+async fn get_stream_url(state: State<'_, AppState>, video_id: String) -> Result<String, String> {
+    proxy::get_or_resolve(&state.proxy_state, &video_id)
+        .await
+        .map_err(|e| format!("Resolve failed: {e}"))?;
+    Ok(format!(
+        "http://127.0.0.1:{}/stream/{}",
+        state.proxy_port, video_id
+    ))
 }
 
 #[tauri::command]
