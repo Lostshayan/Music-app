@@ -183,6 +183,48 @@ pub async fn prefetch(state: &ProxyState, video_id: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// Downloads the full audio track in Rust (reusing `head` if already prefetched)
+/// for platforms where WebView `<audio>` blocks localhost HTTP (e.g., Android).
+pub async fn fetch_full_audio(
+    state: &ProxyState,
+    video_id: &str,
+) -> anyhow::Result<(Vec<u8>, String)> {
+    let entry = get_or_resolve(state, video_id).await?;
+    let mime = entry.resolved.mime_type.clone();
+
+    if let Some(ref head) = entry.head {
+        let head_len = head.len() as u64;
+        if let Some(total) = entry.total_size {
+            if total <= head_len {
+                return Ok((head.to_vec(), mime));
+            }
+            let tail_resp = state
+                .http
+                .get(&entry.resolved.url)
+                .header(reqwest::header::USER_AGENT, &entry.resolved.user_agent)
+                .header(reqwest::header::RANGE, format!("bytes={head_len}-"))
+                .send()
+                .await?
+                .error_for_status()?;
+            let tail = tail_resp.bytes().await?;
+            let mut out = Vec::with_capacity(head.len() + tail.len());
+            out.extend_from_slice(head);
+            out.extend_from_slice(&tail);
+            return Ok((out, mime));
+        }
+    }
+
+    let resp = state
+        .http
+        .get(&entry.resolved.url)
+        .header(reqwest::header::USER_AGENT, &entry.resolved.user_agent)
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = resp.bytes().await?;
+    Ok((bytes.to_vec(), mime))
+}
+
 fn parse_total_size(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     if let Some(cr) = headers
         .get(reqwest::header::CONTENT_RANGE)

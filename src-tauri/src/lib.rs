@@ -58,6 +58,17 @@ async fn get_stream_url(state: State<'_, AppState>, video_id: String) -> Result<
 }
 
 #[tauri::command]
+async fn get_audio_bytes(
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    let (bytes, _mime) = proxy::fetch_full_audio(&state.proxy_state, &video_id)
+        .await
+        .map_err(|e| format!("Audio fetch failed: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 async fn prefetch_stream(state: State<'_, AppState>, video_id: String) -> Result<(), String> {
     proxy::prefetch(&state.proxy_state, &video_id)
         .await
@@ -107,6 +118,7 @@ pub fn run() {
             home_feed,
             get_radio,
             get_stream_url,
+            get_audio_bytes,
             prefetch_stream,
             get_lyrics,
             get_sponsorblock,
