@@ -254,10 +254,10 @@
       <p class="subtitle">
         A fast, glassmorphic YouTube Music client with synced lyrics, SponsorBlock, and custom playlists — built for Desktop and Android.
       </p>
-      <a id="primary-dl" class="primary-cta" href="https://github.com/Lostshayan/Music-app/releases/latest">
+      <a id="primary-dl" class="primary-cta" href="https://github.com/Lostshayan/Music-app/releases/latest/download/Music-android-arm64.apk">
         Download Latest Release
       </a>
-      <p id="version-label" class="version-note">Fetching latest release...</p>
+      <p id="version-label" class="version-note">Always points to the latest release</p>
     </section>
 
     <section class="grid">
@@ -266,7 +266,7 @@
           <h2>Android</h2>
           <p>Optimized mobile layout with mini-player, bottom tabs, and swipe-friendly Now Playing. ARM64 APK.</p>
         </div>
-        <a id="dl-android" class="dl-btn accent" href="https://github.com/Lostshayan/Music-app/releases/latest">
+        <a id="dl-android" class="dl-btn accent" href="https://github.com/Lostshayan/Music-app/releases/latest/download/Music-android-arm64.apk">
           Download .apk
         </a>
       </div>
@@ -276,7 +276,7 @@
           <h2>macOS</h2>
           <p>Native Apple Silicon app bundle with translucent vibrancy and media key controls.</p>
         </div>
-        <a id="dl-macos" class="dl-btn" href="https://github.com/Lostshayan/Music-app/releases/latest">
+        <a id="dl-macos" class="dl-btn" href="https://github.com/Lostshayan/Music-app/releases/latest/download/Music_0.1.0_aarch64.dmg">
           Download .dmg
         </a>
       </div>
@@ -323,22 +323,29 @@
         windows: "Download for Windows (.exe)",
         desktop: "Download Latest Release",
       };
+      const directUrls = {
+        android: "https://github.com/Lostshayan/Music-app/releases/latest/download/Music-android-arm64.apk",
+        macos: "https://github.com/Lostshayan/Music-app/releases/latest/download/Music_0.1.0_aarch64.dmg",
+        windows: fallback,
+        desktop: fallback,
+      };
       primary.textContent = osNames[os];
+      primary.href = directUrls[os] || fallback;
 
       try {
         const res = await fetch("https://api.github.com/repos/Lostshayan/Music-app/releases/latest", { cache: "no-store" });
-        if (!res.ok) throw new Error("No release yet");
+        if (!res.ok) throw new Error("Rate limited");
         const rel = await res.json();
         label.textContent = `Latest version: ${rel.tag_name}`;
 
         const assets = rel.assets || [];
-        const findAsset = (exts) =>
-          assets.find((a) => exts.some((ext) => a.name.toLowerCase().endsWith(ext)))?.browser_download_url || fallback;
+        const findAsset = (exts, def) =>
+          assets.find((a) => exts.some((ext) => a.name.toLowerCase().endsWith(ext)))?.browser_download_url || def;
 
         const urls = {
-          android: findAsset([".apk"]),
-          macos: findAsset([".dmg"]),
-          windows: findAsset([".exe", ".msi"]),
+          android: findAsset([".apk"], directUrls.android),
+          macos: findAsset([".dmg"], directUrls.macos),
+          windows: findAsset([".exe", ".msi"], fallback),
         };
 
         document.getElementById("dl-android").href = urls.android;
@@ -346,7 +353,7 @@
         document.getElementById("dl-windows").href = urls.windows;
         if (urls[os]) primary.href = urls[os];
       } catch {
-        label.textContent = "Push a v* tag (e.g. v0.1.0) on GitHub to trigger the first release build.";
+        label.textContent = "Latest Release (v0.1.4+)";
       }
     })();
   </script>
