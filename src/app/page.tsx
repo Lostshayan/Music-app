@@ -845,7 +845,7 @@ export default function App() {
           {/* Top Navigation + Frosted Pill Search Bar */}
           <header
             data-tauri-drag-region
-            className="flex h-14 shrink-0 items-center justify-between gap-2 px-4 pt-[env(safe-area-inset-top)] md:px-6"
+            className="flex shrink-0 items-center justify-between gap-2 px-4 pt-[max(2.25rem,env(safe-area-inset-top))] pb-2.5 md:h-14 md:px-6 md:py-0"
           >
             <div className="flex flex-1 items-center gap-2.5 md:gap-3">
               <div className="flex items-center gap-2 md:hidden">
@@ -1787,16 +1787,18 @@ export default function App() {
           </div>
         )}
 
-        <nav className="apple-glass-bar flex h-14 items-center justify-around px-2 pb-[env(safe-area-inset-bottom)]">
+        {/* Mobile / Android Bottom Navigation Bar */}
+        <nav className="apple-glass-bar flex items-center justify-around border-t border-white/[0.08] px-2 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
           {(
             [
               { id: "home", label: "Home", icon: Home },
               { id: "explore", label: "Explore", icon: Compass },
               { id: "library", label: "Library", icon: Library },
               { id: "queue", label: "Queue", icon: ListMusic },
+              { id: "settings", label: "Settings", icon: Settings },
             ] as const
           ).map(({ id, label, icon: Icon }) => {
-            const active = tab === id;
+            const active = !nowPlayingOpen && tab === id;
             return (
               <button
                 key={id}
@@ -1805,7 +1807,7 @@ export default function App() {
                   if (id === "library") setSelectedPlaylistId(null);
                   setTab(id);
                 }}
-                className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-medium ${
+                className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-medium transition ${
                   active ? "text-white" : "text-white/50"
                 }`}
               >
@@ -2029,37 +2031,6 @@ export default function App() {
           </button>
         </div>
       </footer>
-
-      {/* Mobile / Android Bottom Navigation Bar */}
-      <nav className="apple-glass-bar relative z-40 flex items-center justify-around border-t border-white/[0.08] px-2 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:hidden">
-        {(
-          [
-            { id: "home", label: "Home", icon: Home },
-            { id: "explore", label: "Explore", icon: Compass },
-            { id: "library", label: "Library", icon: Library },
-            { id: "queue", label: "Queue", icon: ListMusic },
-            { id: "settings", label: "Settings", icon: Settings },
-          ] as const
-        ).map(({ id, label, icon: Icon }) => {
-          const active = !nowPlayingOpen && tab === id;
-          return (
-            <button
-              key={id}
-              onClick={() => {
-                setNowPlayingOpen(false);
-                if (id === "library") setSelectedPlaylistId(null);
-                setTab(id);
-              }}
-              className={`flex flex-col items-center gap-0.5 px-3 py-1 text-[10px] font-medium transition ${
-                active ? "text-white" : "text-white/50"
-              }`}
-            >
-              <Icon className="h-5 w-5" />
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </nav>
 
       {/* Add-to-Playlist Apple Glass Modal */}
       {playlistPickerTrack && (
