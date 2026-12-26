@@ -17,8 +17,10 @@ import {
   ListPlus,
   Loader2,
   LogOut,
+  Maximize2,
   Menu,
   Mic2,
+  Minimize2,
   MoreHorizontal,
   Music2,
   Pause,
@@ -135,6 +137,8 @@ export default function App() {
 
   // Auth & Cloud Sync (Supabase)
   const [user, setUser] = useState<User | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authDismissed, setAuthDismissed] = useState(false);
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
@@ -143,6 +147,7 @@ export default function App() {
   // Extras
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsExpanded, setLyricsExpanded] = useState(false);
   const [segments, setSegments] = useState<SponsorSegment[]>([]);
   const [sponsorBlockEnabled, setSponsorBlockEnabled] = useState(true);
   const [snowEnabled, setSnowEnabled] = useState(true);
@@ -255,11 +260,14 @@ export default function App() {
       }
     };
 
-    client.auth.getSession().then(({ data }) => {
-      const u = data.session?.user ?? null;
-      setUser(u);
-      if (u) loadCloudLibrary(u);
-    });
+    client.auth
+      .getSession()
+      .then(({ data }) => {
+        const u = data.session?.user ?? null;
+        setUser(u);
+        if (u) loadCloudLibrary(u);
+      })
+      .finally(() => setAuthChecked(true));
 
     const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
       const u = session?.user ?? null;
@@ -1556,14 +1564,33 @@ export default function App() {
             className="flex h-14 shrink-0 items-center justify-between px-4 md:px-6"
           >
             <button
-              onClick={() => setNowPlayingOpen(false)}
+              onClick={() => {
+                if (lyricsExpanded) {
+                  setLyricsExpanded(false);
+                } else {
+                  setNowPlayingOpen(false);
+                }
+              }}
               className="rounded-full p-2 text-white/75 transition hover:bg-white/10 hover:text-white"
-              title="Close Now Playing"
+              title={lyricsExpanded ? "Back to Now Playing" : "Close Now Playing"}
             >
               <ChevronDown className="h-5 w-5" />
             </button>
+
+            {lyricsExpanded && currentTrack && (
+              <div className="min-w-0 px-3 text-center">
+                <p className="truncate text-[13px] font-semibold text-white">
+                  {currentTrack.title}
+                </p>
+                <p className="truncate text-[11px] text-white/55">
+                  {currentTrack.artist}
+                </p>
+              </div>
+            )}
+
             <button
               onClick={() => {
+                setLyricsExpanded(false);
                 setNowPlayingOpen(false);
                 setTab("queue");
               }}
@@ -1574,174 +1601,270 @@ export default function App() {
             </button>
           </div>
 
-          <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-6 overflow-y-auto px-6 pb-6 md:grid-cols-2 md:gap-12 md:overflow-hidden md:px-12 md:pb-8">
+          <div
+            className={`mx-auto w-full flex-1 overflow-y-auto px-5 pb-6 md:px-12 md:pb-8 ${
+              lyricsExpanded
+                ? "flex max-w-3xl flex-col items-center justify-center"
+                : "grid max-w-6xl grid-cols-1 items-center gap-6 md:grid-cols-2 md:gap-12 md:overflow-hidden"
+            }`}
+          >
             {/* Left: Large High-Res Album Art + Title/Artist + Heart & Add-to-Playlist */}
-            <div className="flex flex-col items-center justify-center md:items-start">
-              {currentTrack ? (
-                <div className="w-full max-w-[300px] md:max-w-[380px]">
-                  <div className="aspect-square w-full overflow-hidden rounded-2xl bg-white/5 shadow-2xl ring-1 ring-white/20">
-                    {currentTrack.thumb ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={highResThumb(currentTrack.thumb, 1000)}
-                        alt={currentTrack.title}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center">
-                        <AppLogo className="h-24 w-24" />
-                      </div>
-                    )}
-                  </div>
-                  <div className="mt-4 flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h2 className="truncate text-[18px] font-bold tracking-tight text-white md:text-[20px]">
-                        {currentTrack.title}
-                      </h2>
-                      <p className="truncate text-[14px] text-white/70 md:text-[15px]">
-                        {currentTrack.artist}
-                      </p>
-                    </div>
-                    <div className="mt-1 flex shrink-0 items-center gap-1">
-                      <button
-                        onClick={() => toggleLike(currentTrack)}
-                        className={`rounded-full p-1.5 transition ${
-                          isLiked(currentTrack.id)
-                            ? "text-white"
-                            : "text-white/50 hover:text-white"
-                        }`}
-                        title="Like"
-                      >
-                        <Heart
-                          className={`h-5 w-5 ${
-                            isLiked(currentTrack.id) ? "fill-current" : ""
-                          }`}
+            {!lyricsExpanded && (
+              <div className="flex flex-col items-center justify-center md:items-start">
+                {currentTrack ? (
+                  <div className="w-full max-w-[300px] md:max-w-[380px]">
+                    <div className="aspect-square w-full overflow-hidden rounded-2xl bg-white/5 shadow-2xl ring-1 ring-white/20">
+                      {currentTrack.thumb ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={highResThumb(currentTrack.thumb, 1000)}
+                          alt={currentTrack.title}
+                          className="h-full w-full object-cover"
                         />
-                      </button>
-                      <button
-                        onClick={() => setPlaylistPickerTrack(currentTrack)}
-                        className="rounded-full p-1.5 text-white/50 transition hover:bg-white/10 hover:text-white"
-                        title="Add to playlist"
-                      >
-                        <ListPlus className="h-5 w-5" />
-                      </button>
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center">
+                          <AppLogo className="h-24 w-24" />
+                        </div>
+                      )}
                     </div>
-                  </div>
-
-                  {/* Mobile-only full scrubber + transport inside Now Playing */}
-                  <div className="mt-5 space-y-3 md:hidden">
-                    <div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={duration || 100}
-                        step={0.1}
-                        value={Math.min(currentTime, duration || 100)}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          setCurrentTime(val);
-                          if (audioRef.current) audioRef.current.currentTime = val;
-                        }}
-                        className="apple-slider w-full"
-                        aria-label="Seek"
-                      />
-                      <div className="mt-1 flex justify-between text-[11px] tabular-nums text-white/55">
-                        <span>{formatTime(currentTime)}</span>
-                        <span>{formatTime(duration)}</span>
+                    <div className="mt-4 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h2 className="truncate text-[18px] font-bold tracking-tight text-white md:text-[20px]">
+                          {currentTrack.title}
+                        </h2>
+                        <p className="truncate text-[14px] text-white/70 md:text-[15px]">
+                          {currentTrack.artist}
+                        </p>
+                      </div>
+                      <div className="mt-1 flex shrink-0 items-center gap-1">
+                        <button
+                          onClick={() => toggleLike(currentTrack)}
+                          className={`rounded-full p-1.5 transition ${
+                            isLiked(currentTrack.id)
+                              ? "text-white"
+                              : "text-white/50 hover:text-white"
+                          }`}
+                          title="Like"
+                        >
+                          <Heart
+                            className={`h-5 w-5 ${
+                              isLiked(currentTrack.id) ? "fill-current" : ""
+                            }`}
+                          />
+                        </button>
+                        <button
+                          onClick={() => setPlaylistPickerTrack(currentTrack)}
+                          className="rounded-full p-1.5 text-white/50 transition hover:bg-white/10 hover:text-white"
+                          title="Add to playlist"
+                        >
+                          <ListPlus className="h-5 w-5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between px-2">
-                      <button
-                        onClick={() => setShuffle((s) => !s)}
-                        className={`p-2 ${shuffle ? "text-white" : "text-white/45"}`}
-                      >
-                        <Shuffle className="h-4 w-4" />
-                      </button>
-                      <button onClick={handlePrev} className="p-2 text-white">
-                        <SkipBack className="h-6 w-6 fill-current" />
-                      </button>
-                      <button
-                        onClick={togglePlayPause}
-                        className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-black shadow-lg"
-                      >
-                        {isBuffering ? (
-                          <Loader2 className="h-5 w-5 animate-spin" />
-                        ) : isPlaying ? (
-                          <Pause className="h-5 w-5 fill-current" />
-                        ) : (
-                          <Play className="h-5 w-5 translate-x-0.5 fill-current" />
-                        )}
-                      </button>
-                      <button onClick={handleNext} className="p-2 text-white">
-                        <SkipForward className="h-6 w-6 fill-current" />
-                      </button>
-                      <button
-                        onClick={() =>
-                          setRepeat((r) => (r === "off" ? "all" : r === "all" ? "one" : "off"))
-                        }
-                        className={`p-2 ${repeat !== "off" ? "text-white" : "text-white/45"}`}
-                      >
-                        {repeat === "one" ? (
-                          <Repeat1 className="h-4 w-4" />
-                        ) : (
-                          <Repeat className="h-4 w-4" />
-                        )}
-                      </button>
+
+                    {/* Mobile-only full scrubber + transport inside Now Playing */}
+                    <div className="mt-5 space-y-3 md:hidden">
+                      <div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={duration || 100}
+                          step={0.1}
+                          value={Math.min(currentTime, duration || 100)}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            setCurrentTime(val);
+                            if (audioRef.current) audioRef.current.currentTime = val;
+                          }}
+                          className="apple-slider w-full"
+                          aria-label="Seek"
+                        />
+                        <div className="mt-1 flex justify-between text-[11px] tabular-nums text-white/55">
+                          <span>{formatTime(currentTime)}</span>
+                          <span>{formatTime(duration)}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between px-2">
+                        <button
+                          onClick={() => setShuffle((s) => !s)}
+                          className={`p-2 ${shuffle ? "text-white" : "text-white/45"}`}
+                        >
+                          <Shuffle className="h-4 w-4" />
+                        </button>
+                        <button onClick={handlePrev} className="p-2 text-white">
+                          <SkipBack className="h-6 w-6 fill-current" />
+                        </button>
+                        <button
+                          onClick={togglePlayPause}
+                          className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-black shadow-lg"
+                        >
+                          {isBuffering ? (
+                            <Loader2 className="h-5 w-5 animate-spin" />
+                          ) : isPlaying ? (
+                            <Pause className="h-5 w-5 fill-current" />
+                          ) : (
+                            <Play className="h-5 w-5 translate-x-0.5 fill-current" />
+                          )}
+                        </button>
+                        <button onClick={handleNext} className="p-2 text-white">
+                          <SkipForward className="h-6 w-6 fill-current" />
+                        </button>
+                        <button
+                          onClick={() =>
+                            setRepeat((r) => (r === "off" ? "all" : r === "all" ? "one" : "off"))
+                          }
+                          className={`p-2 ${repeat !== "off" ? "text-white" : "text-white/45"}`}
+                        >
+                          {repeat === "one" ? (
+                            <Repeat1 className="h-4 w-4" />
+                          ) : (
+                            <Repeat className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ) : (
-                <p className="text-white/50">No track playing</p>
-              )}
-            </div>
+                ) : (
+                  <p className="text-white/50">No track playing</p>
+                )}
+              </div>
+            )}
 
-            {/* Right: Synced Lyrics */}
+            {/* Mobile Spotify-style Lyrics Preview Card (tap to expand to center) */}
+            {!lyricsExpanded && currentTrack && (
+              <div
+                onClick={() => setLyricsExpanded(true)}
+                className="apple-glass-surface mx-auto w-full max-w-[340px] cursor-pointer rounded-2xl p-4 transition active:scale-[0.99] md:hidden"
+              >
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-[12px] font-semibold uppercase tracking-wider text-white/75">
+                    Lyrics
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-white/85">
+                    <Maximize2 className="h-3 w-3" />
+                    Expand
+                  </span>
+                </div>
+                {lyricsLoading ? (
+                  <div className="flex items-center py-3 text-[13px] text-white/60">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Loading lyrics...
+                  </div>
+                ) : parsedLyrics.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {parsedLyrics
+                      .slice(Math.max(0, activeLine), Math.max(0, activeLine) + 4)
+                      .map((line, idx) => (
+                        <p
+                          key={`${line.time}-${idx}`}
+                          className={`text-[16px] font-bold leading-snug ${
+                            idx === 0 ? "text-white" : "text-white/45"
+                          }`}
+                        >
+                          {line.text}
+                        </p>
+                      ))}
+                  </div>
+                ) : lyrics?.plain ? (
+                  <p className="line-clamp-4 text-[14px] leading-relaxed text-white/75">
+                    {lyrics.plain}
+                  </p>
+                ) : (
+                  <p className="text-[13px] text-white/50">
+                    No lyrics available for this track.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Right (Desktop) / Fullscreen Centered (Expanded): Synced Lyrics Container */}
             <div
-              className="h-[42vh] overflow-y-auto px-2 md:h-[72vh] md:px-4"
-              style={{
-                scrollbarWidth: "none",
-                maskImage:
-                  "linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)",
-                WebkitMaskImage:
-                  "linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)",
-              }}
+              className={`${
+                lyricsExpanded
+                  ? "flex h-[76vh] w-full flex-col"
+                  : "hidden md:flex md:h-[70vh] md:flex-col"
+              } apple-glass-surface relative overflow-hidden rounded-3xl p-5`}
             >
-              {!currentTrack ? null : lyricsLoading ? (
-                <div className="flex h-full items-center text-white/55">
-                  <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                  Loading lyrics...
-                </div>
-              ) : parsedLyrics.length > 0 ? (
-                <div className="space-y-6 py-24">
-                  {parsedLyrics.map((line, i) => {
-                    const active = i === activeLine;
-                    return (
-                      <p
-                        key={`${line.time}-${i}`}
-                        ref={active ? activeLyricRef : null}
-                        onClick={() => {
-                          if (audioRef.current) audioRef.current.currentTime = line.time;
-                        }}
-                        className={`origin-left cursor-pointer text-[28px] font-bold leading-snug tracking-tight transition-all duration-300 ${
-                          active
-                            ? "scale-[1.02] text-white drop-shadow-sm"
-                            : "text-white/30 blur-[0.4px] hover:text-white/65 hover:blur-0"
-                        }`}
-                      >
-                        {line.text}
-                      </p>
-                    );
-                  })}
-                </div>
-              ) : lyrics?.plain ? (
-                <pre className="whitespace-pre-wrap py-8 font-sans text-[19px] font-semibold leading-loose text-white/80">
-                  {lyrics.plain}
-                </pre>
-              ) : (
-                <div className="flex h-full items-center text-[15px] text-white/45">
-                  No synced lyrics found for this track.
-                </div>
-              )}
+              <div className="mb-3 flex shrink-0 items-center justify-between px-2">
+                <span className="text-[12px] font-semibold uppercase tracking-wider text-white/60">
+                  Lyrics
+                </span>
+                <button
+                  onClick={() => setLyricsExpanded((e) => !e)}
+                  className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium text-white/85 transition hover:bg-white/15 hover:text-white"
+                  title={lyricsExpanded ? "Collapse lyrics" : "Expand lyrics"}
+                >
+                  {lyricsExpanded ? (
+                    <>
+                      <Minimize2 className="h-3.5 w-3.5" />
+                      Collapse
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      Expand
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div
+                className="flex-1 overflow-y-auto px-3 [&::-webkit-scrollbar]:hidden"
+                style={{
+                  scrollbarWidth: "none",
+                  maskImage:
+                    "linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%)",
+                  WebkitMaskImage:
+                    "linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%)",
+                }}
+              >
+                {!currentTrack ? null : lyricsLoading ? (
+                  <div className="flex h-full items-center justify-center text-white/55">
+                    <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                    Loading lyrics...
+                  </div>
+                ) : parsedLyrics.length > 0 ? (
+                  <div
+                    className={`space-y-6 py-20 ${
+                      lyricsExpanded ? "text-center" : "text-left"
+                    }`}
+                  >
+                    {parsedLyrics.map((line, i) => {
+                      const active = i === activeLine;
+                      return (
+                        <p
+                          key={`${line.time}-${i}`}
+                          ref={active ? activeLyricRef : null}
+                          onClick={() => {
+                            if (audioRef.current) audioRef.current.currentTime = line.time;
+                          }}
+                          className={`${
+                            lyricsExpanded ? "origin-center text-[26px] md:text-[32px]" : "origin-left text-[26px]"
+                          } cursor-pointer font-bold leading-snug tracking-tight transition-all duration-300 ${
+                            active
+                              ? "scale-[1.03] text-white drop-shadow-sm"
+                              : "text-white/30 blur-[0.4px] hover:text-white/65 hover:blur-0"
+                          }`}
+                        >
+                          {line.text}
+                        </p>
+                      );
+                    })}
+                  </div>
+                ) : lyrics?.plain ? (
+                  <pre
+                    className={`whitespace-pre-wrap py-8 font-sans text-[18px] font-semibold leading-loose text-white/80 ${
+                      lyricsExpanded ? "text-center" : "text-left"
+                    }`}
+                  >
+                    {lyrics.plain}
+                  </pre>
+                ) : (
+                  <div className="flex h-full items-center justify-center text-[15px] text-white/45">
+                    No synced lyrics found for this track.
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -2157,6 +2280,107 @@ export default function App() {
                 Create
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* First-Launch Sign-In Screen (when user is not logged in) */}
+      {supabase && authChecked && !user && !authDismissed && (
+        <div className="apple-glass-sidebar fixed inset-0 z-50 flex items-center justify-center p-6">
+          <div className="apple-glass-modal w-full max-w-sm rounded-3xl p-6">
+            <div className="mb-5 flex flex-col items-center text-center">
+              <AppLogo className="mb-3 h-14 w-14 drop-shadow-lg" />
+              <h1 className="text-[22px] font-bold tracking-tight text-white">
+                {authMode === "signin" ? "Sign in to Music" : "Create your account"}
+              </h1>
+              <p className="mt-1 text-[13px] text-white/60">
+                Sync your playlists and liked songs across Desktop and Android.
+              </p>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!supabase) return;
+                setAuthBusy(true);
+                try {
+                  const { error } =
+                    authMode === "signin"
+                      ? await supabase.auth.signInWithPassword({
+                          email: authEmail,
+                          password: authPassword,
+                        })
+                      : await supabase.auth.signUp({
+                          email: authEmail,
+                          password: authPassword,
+                        });
+                  if (error) throw error;
+                  showToast(
+                    authMode === "signin"
+                      ? "Signed in & synced"
+                      : "Account created!"
+                  );
+                  setAuthPassword("");
+                } catch (err: unknown) {
+                  const msg =
+                    err instanceof Error ? err.message : "Authentication failed";
+                  showToast(msg);
+                } finally {
+                  setAuthBusy(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="email"
+                required
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="Email address"
+                className="apple-glass-pill w-full rounded-xl px-4 py-2.5 text-[13.5px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                placeholder="Password (min 6 characters)"
+                className="apple-glass-pill w-full rounded-xl px-4 py-2.5 text-[13.5px] text-white placeholder-white/45 outline-none focus:ring-1 focus:ring-white/30"
+              />
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full rounded-full bg-white py-2.5 text-[13.5px] font-semibold text-black shadow-lg transition hover:opacity-90 disabled:opacity-50"
+              >
+                {authBusy
+                  ? "Please wait..."
+                  : authMode === "signin"
+                    ? "Sign in"
+                    : "Create account"}
+              </button>
+            </form>
+
+            <div className="mt-4 flex flex-col items-center gap-2 text-[12.5px]">
+              <button
+                type="button"
+                onClick={() =>
+                  setAuthMode((m) => (m === "signin" ? "signup" : "signin"))
+                }
+                className="text-white/75 hover:text-white"
+              >
+                {authMode === "signin"
+                  ? "Need an account? Sign up"
+                  : "Already have an account? Sign in"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthDismissed(true)}
+                className="text-white/45 hover:text-white/75"
+              >
+                Continue without signing in
+              </button>
+            </div>
           </div>
         </div>
       )}
