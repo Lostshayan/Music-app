@@ -45,6 +45,7 @@ jobs:
       - name: Initialize & Build Release Android APK
         run: |
           npx tauri android init
+          cp -r src-tauri/icons/android/* src-tauri/gen/android/app/src/main/res/
           python3 - << 'EOF'
           p = "src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           s = open(p).read()
