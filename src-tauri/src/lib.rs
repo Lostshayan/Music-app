@@ -12,6 +12,7 @@ struct AppState {
     http: reqwest::Client,
     proxy_port: u16,
     proxy_state: ProxyState,
+    _rt: tokio::runtime::Runtime,
 }
 
 #[tauri::command]
@@ -92,6 +93,7 @@ pub fn run() {
             http,
             proxy_port,
             proxy_state,
+            _rt: rt,
         })
         .invoke_handler(tauri::generate_handler![
             search_songs,
