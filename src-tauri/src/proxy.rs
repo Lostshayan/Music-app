@@ -114,7 +114,16 @@ pub async fn get_or_resolve(state: &ProxyState, video_id: &str) -> anyhow::Resul
                     }
                     guard.clone()
                 };
-                let resolved = innertube::resolve_audio(&state.http, video_id, &vd).await?;
+                let resolved = match innertube::resolve_audio(&state.http, video_id, &vd).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        let fresh_vd = innertube::fetch_visitor_data(&state.http).await;
+                        if !fresh_vd.is_empty() {
+                            *state.visitor_data.lock().await = fresh_vd.clone();
+                        }
+                        innertube::resolve_audio(&state.http, video_id, &fresh_vd).await?
+                    }
+                };
                 let total_size = resolved.content_length;
                 let entry = CachedStream {
                     resolved,

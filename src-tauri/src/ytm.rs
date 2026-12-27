@@ -221,26 +221,151 @@ pub async fn get_radio(http: &reqwest::Client, video_id: &str) -> anyhow::Result
     Ok(tracks)
 }
 
+fn clean_lyric_title(title: &str) -> String {
+    let mut s = title.trim().to_owned();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        while let Some(start) = s.find(open) {
+            if let Some(rel_end) = s[start..].find(close) {
+                let inner = s[start + 1..start + rel_end].to_lowercase();
+                let is_noise = [
+                    "official",
+                    "audio",
+                    "video",
+                    "lyric",
+                    "from ",
+                    "feat",
+                    "ft.",
+                    "hd",
+                    "4k",
+                    "remaster",
+                    "full song",
+                ]
+                .iter()
+                .any(|k| inner.contains(k));
+                if is_noise {
+                    s.replace_range(start..=start + rel_end, " ");
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    if let Some((head, _)) = s.split_once(" - ") {
+        if head.trim().len() >= 2 {
+            s = head.trim().to_owned();
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn primary_artist(artist: &str) -> String {
+    artist
+        .split([',', '&', '•'])
+        .next()
+        .unwrap_or(artist)
+        .split(" feat")
+        .next()
+        .unwrap_or(artist)
+        .trim()
+        .to_owned()
+}
+
 pub async fn get_lyrics(
     http: &reqwest::Client,
     track: &Track,
 ) -> anyhow::Result<LyricsResult> {
-    let resp = http
+    let target_dur = track.duration_secs.map(|d| d as i64);
+    let mut get_params: Vec<(&str, String)> = vec![
+        ("track_name", track.title.clone()),
+        ("artist_name", track.artist.clone()),
+    ];
+    if let Some(d) = target_dur.filter(|&d| d > 0) {
+        get_params.push(("duration", d.to_string()));
+    }
+
+    let mut plain_fallback: Option<String> = None;
+
+    if let Ok(resp) = http
         .get("https://lrclib.net/api/get")
+        .query(&get_params)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                let synced = v["syncedLyrics"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_owned());
+                let plain = v["plainLyrics"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_owned());
+                if synced.is_some() {
+                    return Ok(LyricsResult { synced, plain });
+                }
+                plain_fallback = plain;
+            }
+        }
+    }
+
+    // Fallback: search lrclib with cleaned title + primary artist, pick closest duration
+    let clean_title = clean_lyric_title(&track.title);
+    let main_artist = primary_artist(&track.artist);
+    let search_resp = http
+        .get("https://lrclib.net/api/search")
         .query(&[
-            ("track_name", track.title.as_str()),
-            ("artist_name", track.artist.as_str()),
+            ("track_name", clean_title.as_str()),
+            ("artist_name", main_artist.as_str()),
         ])
         .timeout(std::time::Duration::from_secs(6))
         .send()
         .await?
         .error_for_status()?
-        .json::<Value>()
-        .await?;
+        .json::<Vec<Value>>()
+        .await
+        .unwrap_or_default();
+
+    let best_synced = search_resp
+        .iter()
+        .filter(|item| {
+            item["syncedLyrics"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+        .min_by_key(|item| match (target_dur, item["duration"].as_f64()) {
+            (Some(t), Some(d)) => (t - d.round() as i64).abs(),
+            _ => 0,
+        });
+
+    if let Some(best) = best_synced {
+        let diff_ok = match (target_dur, best["duration"].as_f64()) {
+            (Some(t), Some(d)) => (t - d.round() as i64).abs() <= 12,
+            _ => true,
+        };
+        if diff_ok {
+            return Ok(LyricsResult {
+                synced: best["syncedLyrics"].as_str().map(|s| s.to_owned()),
+                plain: best["plainLyrics"].as_str().map(|s| s.to_owned()),
+            });
+        }
+    }
+
+    if plain_fallback.is_none() {
+        plain_fallback = search_resp
+            .iter()
+            .find_map(|item| {
+                item["plainLyrics"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_owned())
+            });
+    }
 
     Ok(LyricsResult {
-        synced: resp["syncedLyrics"].as_str().map(|s| s.to_owned()),
-        plain: resp["plainLyrics"].as_str().map(|s| s.to_owned()),
+        synced: None,
+        plain: plain_fallback,
     })
 }
 

@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 
 pub const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const IOS_PRODUCER_UA: &str = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
 struct Client {
     name: &'static str,
@@ -30,6 +31,16 @@ const IOS_PRODUCER: Client = Client {
     ua: IOS_PRODUCER_UA,
     model: "iPhone16,2",
     os: "iPhone",
+    os_version: "18.3.2.22D82",
+};
+
+const IOS: Client = Client {
+    name: "IOS",
+    id: "5",
+    version: "20.10.4",
+    ua: IOS_UA,
+    model: "iPhone16,2",
+    os: "iOS",
     os_version: "18.3.2.22D82",
 };
 
@@ -74,17 +85,17 @@ pub async fn resolve_audio(
     video_id: &str,
     visitor_data: &str,
 ) -> anyhow::Result<ResolvedStream> {
-    match player_with(http, video_id, visitor_data, &VISIONOS).await {
-        Ok(resp) => extract_audio(&resp, VISIONOS.ua),
-        Err(err) => {
-            // Fallback to IOS_PRODUCER for Made-for-Kids or restricted tracks
-            if let Ok(resp) = player_with(http, video_id, visitor_data, &IOS_PRODUCER).await {
-                extract_audio(&resp, IOS_PRODUCER.ua)
-            } else {
-                Err(err)
-            }
+    let mut last_err = anyhow::anyhow!("Stream unavailable");
+    for client in [&VISIONOS, &IOS_PRODUCER, &IOS] {
+        match player_with(http, video_id, visitor_data, client).await {
+            Ok(resp) => match extract_audio(&resp, client.ua) {
+                Ok(stream) => return Ok(stream),
+                Err(err) => last_err = err,
+            },
+            Err(err) => last_err = err,
         }
     }
+    Err(last_err)
 }
 
 async fn player_with(
@@ -120,7 +131,7 @@ async fn player_with(
         .header("X-YouTube-Client-Version", client.version)
         .header("X-Goog-Visitor-Id", visitor_data)
         .header("Origin", "https://www.youtube.com")
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(6))
         .json(&body)
         .send()
         .await?

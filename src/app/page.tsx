@@ -63,7 +63,6 @@ import {
   getTrackDuration,
   highResThumb,
   importPlaylistLink,
-  isAndroid,
   isTauri,
   LyricsResult,
   prefetchStream,
@@ -370,6 +369,7 @@ export default function App() {
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsExpanded, setLyricsExpanded] = useState(false);
+  const [lyricsOffset, setLyricsOffset] = useState(0);
   const [segments, setSegments] = useState<SponsorSegment[]>([]);
   const [sponsorBlockEnabled, setSponsorBlockEnabled] = useState(true);
   const [snowEnabled, setSnowEnabled] = useState(true);
@@ -624,8 +624,16 @@ export default function App() {
       return;
     }
     skippedRef.current.clear();
+    setLyricsOffset(0);
     setLyricsLoading(true);
-    fetchLyrics(currentTrack)
+    fetchLyrics({
+      ...currentTrack,
+      durationSecs:
+        currentTrack.durationSecs ??
+        (trueDurationRef.current && trueDurationRef.current > 0
+          ? Math.round(trueDurationRef.current)
+          : undefined),
+    })
       .then((res) => setLyrics(res))
       .catch(() => setLyrics(null))
       .finally(() => setLyricsLoading(false));
@@ -658,7 +666,7 @@ export default function App() {
           blobUrlRef.current = null;
         }
         const [streamUrl, resolvedDur] = await Promise.all([
-          isAndroid() ? getAudioBlobUrl(track.id) : getStreamUrl(track.id),
+          getStreamUrl(track.id),
           getTrackDuration(track.id).catch(() => null),
         ]);
         if (resolvedDur && resolvedDur > 0) {
@@ -1022,8 +1030,8 @@ export default function App() {
   }, [lyrics]);
 
   const activeLine = useMemo(
-    () => activeLyricIndex(parsedLyrics, currentTime),
-    [parsedLyrics, currentTime]
+    () => activeLyricIndex(parsedLyrics, currentTime + lyricsOffset),
+    [parsedLyrics, currentTime, lyricsOffset]
   );
 
   useEffect(() => {
@@ -2265,15 +2273,44 @@ export default function App() {
                   : "hidden md:flex md:h-[70vh] md:flex-col"
               } apple-glass-surface relative overflow-hidden rounded-3xl p-5`}
             >
-              <div className="mb-3 flex shrink-0 items-center justify-between px-2">
+              <div className="mb-3 flex shrink-0 items-center justify-between gap-2 px-2">
                 <span className="text-[12px] font-semibold uppercase tracking-wider text-white/60">
                   Lyrics
                 </span>
-                <button
-                  onClick={() => setLyricsExpanded((e) => !e)}
-                  className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium text-white/85 transition hover:bg-white/15 hover:text-white"
-                  title={lyricsExpanded ? "Collapse lyrics" : "Expand lyrics"}
-                >
+                <div className="flex items-center gap-1.5">
+                  {parsedLyrics.length > 0 && (
+                    <div className="apple-glass-pill inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-white/80">
+                      <button
+                        type="button"
+                        onClick={() => setLyricsOffset((o) => Number((o - 0.5).toFixed(1)))}
+                        className="px-1 hover:text-white"
+                        title="Delay lyrics (-0.5s)"
+                      >
+                        -0.5s
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLyricsOffset(0)}
+                        className="px-1 text-white/55 hover:text-white"
+                        title="Reset lyrics sync offset"
+                      >
+                        {lyricsOffset === 0 ? "Sync" : `${lyricsOffset > 0 ? "+" : ""}${lyricsOffset}s`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLyricsOffset((o) => Number((o + 0.5).toFixed(1)))}
+                        className="px-1 hover:text-white"
+                        title="Advance lyrics (+0.5s)"
+                      >
+                        +0.5s
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    onClick={() => setLyricsExpanded((e) => !e)}
+                    className="apple-glass-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium text-white/85 transition hover:bg-white/15 hover:text-white"
+                    title={lyricsExpanded ? "Collapse lyrics" : "Expand lyrics"}
+                  >
                   {lyricsExpanded ? (
                     <>
                       <Minimize2 className="h-3.5 w-3.5" />
@@ -2286,6 +2323,7 @@ export default function App() {
                     </>
                   )}
                 </button>
+                </div>
               </div>
 
               <div
