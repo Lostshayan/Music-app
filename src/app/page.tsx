@@ -2996,9 +2996,9 @@ export default function App() {
 
       {/* Spotify-style Bottom-Center Prompt Box */}
       {toast && (
-        <div className="apple-glass-pill pointer-events-none fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-medium text-white shadow-2xl">
+        <div className="apple-glass-pill pointer-events-none fixed bottom-20 left-1/2 z-50 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-medium text-white shadow-2xl sm:max-w-lg">
           <Check className="h-4 w-4 shrink-0 text-emerald-400" />
-          <span>{toast}</span>
+          <span className="line-clamp-2 break-all">{toast}</span>
         </div>
       )}
     </div>

@@ -86,10 +86,28 @@ pub async fn resolve_audio(
     visitor_data: &str,
 ) -> anyhow::Result<ResolvedStream> {
     let mut last_err = anyhow::anyhow!("Stream unavailable");
-    for client in [&VISIONOS, &IOS_PRODUCER, &IOS] {
+    for client in [&IOS_PRODUCER, &IOS, &VISIONOS] {
         match player_with(http, video_id, visitor_data, client).await {
             Ok(resp) => match extract_audio(&resp, client.ua) {
-                Ok(stream) => return Ok(stream),
+                Ok(stream) => {
+                    // Verify googlevideo URL is actually readable (catches 403 Forbidden before caching)
+                    let probe = http
+                        .get(&stream.url)
+                        .header("User-Agent", &stream.user_agent)
+                        .header("Range", "bytes=0-0")
+                        .timeout(std::time::Duration::from_secs(5))
+                        .send()
+                        .await;
+                    match probe {
+                        Ok(r) if r.status().is_success() => return Ok(stream),
+                        Ok(r) => {
+                            last_err = anyhow::anyhow!("Stream returned HTTP {}", r.status());
+                        }
+                        Err(e) => {
+                            last_err = e.into();
+                        }
+                    }
+                }
                 Err(err) => last_err = err,
             },
             Err(err) => last_err = err,

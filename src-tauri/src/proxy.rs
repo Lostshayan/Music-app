@@ -245,41 +245,52 @@ pub async fn fetch_full_audio(
                 });
                 offset = end + 1;
             }
-            let chunks = futures_util::future::try_join_all(tasks).await?;
-            let mut out = Vec::with_capacity(total as usize);
-            if let Some(head) = prefix {
-                out.extend_from_slice(&head);
+            if let Ok(chunks) = futures_util::future::try_join_all(tasks).await {
+                let mut out = Vec::with_capacity(total as usize);
+                if let Some(head) = prefix {
+                    out.extend_from_slice(&head);
+                }
+                for c in chunks {
+                    out.extend_from_slice(&c);
+                }
+                return Ok((out, mime));
             }
-            for c in chunks {
-                out.extend_from_slice(&c);
-            }
-            return Ok((out, mime));
         }
     }
 
     if let Some(head) = prefix {
-        let tail_resp = state
+        if let Ok(tail_resp) = state
             .http
             .get(&url)
             .header(reqwest::header::USER_AGENT, &ua)
             .header(reqwest::header::RANGE, format!("bytes={start_offset}-"))
             .send()
-            .await?
-            .error_for_status()?;
-        let tail = tail_resp.bytes().await?;
-        let mut out = Vec::with_capacity(head.len() + tail.len());
-        out.extend_from_slice(&head);
-        out.extend_from_slice(&tail);
-        return Ok((out, mime));
+            .await
+            .and_then(|r| r.error_for_status())
+        {
+            if let Ok(tail) = tail_resp.bytes().await {
+                let mut out = Vec::with_capacity(head.len() + tail.len());
+                out.extend_from_slice(&head);
+                out.extend_from_slice(&tail);
+                return Ok((out, mime));
+            }
+        }
     }
 
-    let resp = state
+    let resp = match state
         .http
         .get(&url)
         .header(reqwest::header::USER_AGENT, &ua)
         .send()
-        .await?
-        .error_for_status()?;
+        .await
+        .and_then(|r| r.error_for_status())
+    {
+        Ok(r) => r,
+        Err(err) => {
+            state.cache.lock().await.remove(video_id);
+            return Err(err.into());
+        }
+    };
     let bytes = resp.bytes().await?;
     Ok((bytes.to_vec(), mime))
 }
