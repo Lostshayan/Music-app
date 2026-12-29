@@ -374,13 +374,26 @@ export default function App() {
   const [segments, setSegments] = useState<SponsorSegment[]>([]);
   const [sponsorBlockEnabled, setSponsorBlockEnabled] = useState(true);
   const [snowEnabled, setSnowEnabled] = useState(true);
+  const [crossfadeSecs, setCrossfadeSecs] = useState(4);
   const [toast, setToast] = useState<string | null>(null);
 
+  const deckARef = useRef<HTMLAudioElement | null>(null);
+  const deckBRef = useRef<HTMLAudioElement | null>(null);
+  const activeDeckRef = useRef<"A" | "B">("A");
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const blobUrlRef = useRef<string | null>(null);
+  const blobUrlsRef = useRef<{ A: string | null; B: string | null }>({ A: null, B: null });
+  const fadeTimerRef = useRef<number | null>(null);
+  const crossfadeTriggeredRef = useRef(false);
   const trueDurationRef = useRef<number | null>(null);
   const activeLyricRef = useRef<HTMLParagraphElement | null>(null);
   const skippedRef = useRef<Set<string>>(new Set());
+
+  const cancelFade = useCallback(() => {
+    if (fadeTimerRef.current !== null) {
+      window.clearInterval(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+  }, []);
 
   const currentTrack = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
   const selectedPlaylist = useMemo(
@@ -447,6 +460,13 @@ export default function App() {
       }
       const savedSnow = localStorage.getItem("ytm_next_snow");
       if (savedSnow !== null) setSnowEnabled(savedSnow === "true");
+      const savedFade = localStorage.getItem("ytm_next_crossfade");
+      if (savedFade !== null) {
+        const parsed = Number(savedFade);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 12) {
+          setCrossfadeSecs(parsed);
+        }
+      }
     } catch {
       // ignore
     }
@@ -652,20 +672,30 @@ export default function App() {
 
   const loadAndPlay = useCallback(
     async (track: Track) => {
-      if (!audioRef.current) return;
+      const currentDeck = activeDeckRef.current;
+      const currentAudio = currentDeck === "A" ? deckARef.current : deckBRef.current;
+      if (!currentAudio) return;
       if (!inTauri) {
         showToast("Open via Tauri (`npm run tauri dev`) to stream audio.");
         return;
       }
+      cancelFade();
+      crossfadeTriggeredRef.current = false;
+      const shouldCrossfade =
+        crossfadeSecs > 0 && !currentAudio.paused && Boolean(currentAudio.src);
+      const nextDeck: "A" | "B" = shouldCrossfade
+        ? currentDeck === "A"
+          ? "B"
+          : "A"
+        : currentDeck;
+      const targetAudio = nextDeck === "A" ? deckARef.current : deckBRef.current;
+      if (!targetAudio) return;
+
       setIsBuffering(true);
       setCurrentTime(0);
       trueDurationRef.current = track.durationSecs ?? null;
       setDuration(track.durationSecs ?? 0);
       try {
-        if (blobUrlRef.current) {
-          URL.revokeObjectURL(blobUrlRef.current);
-          blobUrlRef.current = null;
-        }
         const [streamUrl, resolvedDur] = await Promise.all([
           isAndroid() ? getAudioBlobUrl(track.id) : getStreamUrl(track.id),
           getTrackDuration(track.id).catch(() => null),
@@ -674,24 +704,66 @@ export default function App() {
           trueDurationRef.current = resolvedDur;
           setDuration(resolvedDur);
         }
-        if (streamUrl.startsWith("blob:")) {
-          blobUrlRef.current = streamUrl;
+        if (blobUrlsRef.current[nextDeck]) {
+          URL.revokeObjectURL(blobUrlsRef.current[nextDeck]!);
+          blobUrlsRef.current[nextDeck] = null;
         }
-        audioRef.current.src = streamUrl;
-        audioRef.current.volume = muted ? 0 : volume;
+        if (streamUrl.startsWith("blob:")) {
+          blobUrlsRef.current[nextDeck] = streamUrl;
+        }
+
+        const targetVol = muted ? 0 : volume;
+        targetAudio.src = streamUrl;
+        targetAudio.volume = shouldCrossfade ? 0 : targetVol;
+
         try {
-          await audioRef.current.play();
+          await targetAudio.play();
         } catch {
           // Fallback to IPC Blob if localhost HTTP stream failed
           if (!streamUrl.startsWith("blob:")) {
             const fallbackUrl = await getAudioBlobUrl(track.id);
-            blobUrlRef.current = fallbackUrl;
-            audioRef.current.src = fallbackUrl;
-            await audioRef.current.play();
+            blobUrlsRef.current[nextDeck] = fallbackUrl;
+            targetAudio.src = fallbackUrl;
+            await targetAudio.play();
           } else {
             throw new Error("Could not decode audio stream");
           }
         }
+
+        activeDeckRef.current = nextDeck;
+        audioRef.current = targetAudio;
+
+        if (shouldCrossfade && currentAudio !== targetAudio) {
+          const outDeck = currentDeck;
+          const outStartVol = currentAudio.volume;
+          const steps = Math.max(10, Math.round((crossfadeSecs * 1000) / 50));
+          let step = 0;
+          fadeTimerRef.current = window.setInterval(() => {
+            step += 1;
+            const ratio = Math.min(1, step / steps);
+            targetAudio.volume = targetVol * ratio;
+            currentAudio.volume = outStartVol * (1 - ratio);
+            if (ratio >= 1) {
+              cancelFade();
+              currentAudio.pause();
+              currentAudio.removeAttribute("src");
+              currentAudio.load();
+              if (blobUrlsRef.current[outDeck]) {
+                URL.revokeObjectURL(blobUrlsRef.current[outDeck]!);
+                blobUrlsRef.current[outDeck] = null;
+              }
+            }
+          }, 50);
+        } else {
+          const otherDeck: "A" | "B" = nextDeck === "A" ? "B" : "A";
+          const otherAudio = otherDeck === "A" ? deckARef.current : deckBRef.current;
+          if (otherAudio) {
+            otherAudio.pause();
+            otherAudio.removeAttribute("src");
+            otherAudio.load();
+          }
+        }
+
         setIsPlaying(true);
         setRecentlyPlayed((prev) => {
           const next = [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 20);
@@ -709,7 +781,7 @@ export default function App() {
         setIsBuffering(false);
       }
     },
-    [inTauri, muted, showToast, volume]
+    [cancelFade, crossfadeSecs, inTauri, muted, showToast, volume]
   );
 
   const playTrack = useCallback(
@@ -794,16 +866,20 @@ export default function App() {
     if (audioRef.current.paused) {
       audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
+      cancelFade();
       audioRef.current.pause();
+      const other = activeDeckRef.current === "A" ? deckBRef.current : deckARef.current;
+      other?.pause();
       setIsPlaying(false);
     }
-  }, [currentTrack, loadAndPlay]);
+  }, [cancelFade, currentTrack, loadAndPlay]);
 
   useEffect(() => {
+    cancelFade();
     if (audioRef.current) {
       audioRef.current.volume = muted ? 0 : volume;
     }
-  }, [volume, muted]);
+  }, [cancelFade, volume, muted]);
 
   useEffect(() => {
     if (!currentTrack || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
@@ -1050,44 +1126,76 @@ export default function App() {
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#080b14] text-white">
-      {/* Hidden native audio element */}
-      <audio
-        ref={audioRef}
-        onTimeUpdate={() => {
-          if (!audioRef.current) return;
-          const t = audioRef.current.currentTime;
-          setCurrentTime(t);
-          if (sponsorBlockEnabled) {
-            for (const seg of segments) {
-              const key = `${seg.start}-${seg.end}`;
-              if (t >= seg.start && t < seg.end - 0.5 && !skippedRef.current.has(key)) {
-                skippedRef.current.add(key);
-                audioRef.current.currentTime = seg.end;
-                showToast(`Skipped ${seg.category.replace("_", " ")}`);
-                break;
+      {/* Hidden dual-deck audio elements for gapless crossfade */}
+      {(["A", "B"] as const).map((deck) => (
+        <audio
+          key={deck}
+          ref={(el) => {
+            if (deck === "A") {
+              deckARef.current = el;
+              if (activeDeckRef.current === "A") audioRef.current = el;
+            } else {
+              deckBRef.current = el;
+              if (activeDeckRef.current === "B") audioRef.current = el;
+            }
+          }}
+          onTimeUpdate={(e) => {
+            if (activeDeckRef.current !== deck) return;
+            const el = e.currentTarget;
+            const t = el.currentTime;
+            setCurrentTime(t);
+            if (sponsorBlockEnabled) {
+              for (const seg of segments) {
+                const key = `${seg.start}-${seg.end}`;
+                if (t >= seg.start && t < seg.end - 0.5 && !skippedRef.current.has(key)) {
+                  skippedRef.current.add(key);
+                  el.currentTime = seg.end;
+                  showToast(`Skipped ${seg.category.replace("_", " ")}`);
+                  break;
+                }
               }
             }
-          }
-        }}
-        onLoadedMetadata={() => {
-          if (!audioRef.current || !Number.isFinite(audioRef.current.duration)) return;
-          const mediaDur = audioRef.current.duration;
-          const known = trueDurationRef.current;
-          // Ignore 2x container duration bug on YouTube DASH AAC streams
-          if (known && known > 0 && mediaDur > known * 1.35) {
-            setDuration(known);
-          } else {
-            setDuration(mediaDur);
-          }
-        }}
-        onEnded={handleNext}
-        onWaiting={() => setIsBuffering(true)}
-        onPlaying={() => {
-          setIsBuffering(false);
-          setIsPlaying(true);
-        }}
-        onPause={() => setIsPlaying(false)}
-      />
+            if (
+              crossfadeSecs > 0 &&
+              repeat !== "one" &&
+              !crossfadeTriggeredRef.current &&
+              duration > crossfadeSecs + 4 &&
+              t >= duration - crossfadeSecs
+            ) {
+              crossfadeTriggeredRef.current = true;
+              handleNext();
+            }
+          }}
+          onLoadedMetadata={(e) => {
+            if (activeDeckRef.current !== deck) return;
+            const el = e.currentTarget;
+            if (!Number.isFinite(el.duration)) return;
+            const mediaDur = el.duration;
+            const known = trueDurationRef.current;
+            // Ignore 2x container duration bug on YouTube DASH AAC streams
+            if (known && known > 0 && mediaDur > known * 1.35) {
+              setDuration(known);
+            } else {
+              setDuration(mediaDur);
+            }
+          }}
+          onEnded={() => {
+            if (activeDeckRef.current === deck) handleNext();
+          }}
+          onWaiting={() => {
+            if (activeDeckRef.current === deck) setIsBuffering(true);
+          }}
+          onPlaying={() => {
+            if (activeDeckRef.current === deck) {
+              setIsBuffering(false);
+              setIsPlaying(true);
+            }
+          }}
+          onPause={() => {
+            if (activeDeckRef.current === deck) setIsPlaying(false);
+          }}
+        />
+      ))}
 
       {/* Rich Luminous Ambient Backdrop (feeds Apple vibrancy glass) */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -2004,6 +2112,37 @@ export default function App() {
                       </div>
                     </form>
                   )}
+                </div>
+
+                <div className="apple-glass-surface rounded-2xl p-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">Crossfade</p>
+                      <p className="text-[12px] text-white/60">
+                        Smoothly blend the end of one song into the next.
+                      </p>
+                    </div>
+                    <span className="text-[12.5px] font-semibold text-white/85">
+                      {crossfadeSecs === 0 ? "Off" : `${crossfadeSecs}s`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={12}
+                    step={1}
+                    value={crossfadeSecs}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setCrossfadeSecs(val);
+                      try {
+                        localStorage.setItem("ytm_next_crossfade", String(val));
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="mt-3 w-full accent-white"
+                  />
                 </div>
 
                 <div className="apple-glass-surface rounded-2xl p-4">
