@@ -199,40 +199,84 @@ pub async fn prefetch(state: &ProxyState, video_id: &str) -> anyhow::Result<()> 
 }
 
 /// Downloads the full audio track in Rust (reusing `head` if already prefetched)
-/// for platforms where WebView `<audio>` blocks localhost HTTP (e.g., Android).
+/// using parallel Range chunks for fast playback on platforms where WebView
+/// `<audio>` blocks localhost HTTP (e.g., Android).
 pub async fn fetch_full_audio(
     state: &ProxyState,
     video_id: &str,
 ) -> anyhow::Result<(Vec<u8>, String)> {
     let entry = get_or_resolve(state, video_id).await?;
     let mime = entry.resolved.mime_type.clone();
+    let url = entry.resolved.url.clone();
+    let ua = entry.resolved.user_agent.clone();
 
-    if let Some(ref head) = entry.head {
-        let head_len = head.len() as u64;
-        if let Some(total) = entry.total_size {
-            if total <= head_len {
+    let (prefix, start_offset) = if let Some(ref head) = entry.head {
+        (Some(head.clone()), head.len() as u64)
+    } else {
+        (None, 0u64)
+    };
+
+    if let Some(total) = entry.total_size {
+        if let Some(ref head) = prefix {
+            if total <= start_offset {
                 return Ok((head.to_vec(), mime));
             }
-            let tail_resp = state
-                .http
-                .get(&entry.resolved.url)
-                .header(reqwest::header::USER_AGENT, &entry.resolved.user_agent)
-                .header(reqwest::header::RANGE, format!("bytes={head_len}-"))
-                .send()
-                .await?
-                .error_for_status()?;
-            let tail = tail_resp.bytes().await?;
-            let mut out = Vec::with_capacity(head.len() + tail.len());
-            out.extend_from_slice(head);
-            out.extend_from_slice(&tail);
+        }
+        let remaining = total.saturating_sub(start_offset);
+        if remaining > 1024 * 1024 {
+            let chunk_count = 4u64;
+            let chunk_size = (remaining + chunk_count - 1) / chunk_count;
+            let mut tasks = Vec::new();
+            let mut offset = start_offset;
+            while offset < total {
+                let end = (offset + chunk_size - 1).min(total - 1);
+                let http = state.http.clone();
+                let u = url.clone();
+                let agent = ua.clone();
+                tasks.push(async move {
+                    let resp = http
+                        .get(&u)
+                        .header(reqwest::header::USER_AGENT, &agent)
+                        .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"))
+                        .send()
+                        .await?
+                        .error_for_status()?;
+                    resp.bytes().await
+                });
+                offset = end + 1;
+            }
+            let chunks = futures_util::future::try_join_all(tasks).await?;
+            let mut out = Vec::with_capacity(total as usize);
+            if let Some(head) = prefix {
+                out.extend_from_slice(&head);
+            }
+            for c in chunks {
+                out.extend_from_slice(&c);
+            }
             return Ok((out, mime));
         }
     }
 
+    if let Some(head) = prefix {
+        let tail_resp = state
+            .http
+            .get(&url)
+            .header(reqwest::header::USER_AGENT, &ua)
+            .header(reqwest::header::RANGE, format!("bytes={start_offset}-"))
+            .send()
+            .await?
+            .error_for_status()?;
+        let tail = tail_resp.bytes().await?;
+        let mut out = Vec::with_capacity(head.len() + tail.len());
+        out.extend_from_slice(&head);
+        out.extend_from_slice(&tail);
+        return Ok((out, mime));
+    }
+
     let resp = state
         .http
-        .get(&entry.resolved.url)
-        .header(reqwest::header::USER_AGENT, &entry.resolved.user_agent)
+        .get(&url)
+        .header(reqwest::header::USER_AGENT, &ua)
         .send()
         .await?
         .error_for_status()?;

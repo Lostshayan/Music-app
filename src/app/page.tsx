@@ -63,6 +63,7 @@ import {
   getTrackDuration,
   highResThumb,
   importPlaylistLink,
+  isAndroid,
   isTauri,
   LyricsResult,
   prefetchStream,
@@ -666,7 +667,7 @@ export default function App() {
           blobUrlRef.current = null;
         }
         const [streamUrl, resolvedDur] = await Promise.all([
-          getStreamUrl(track.id),
+          isAndroid() ? getAudioBlobUrl(track.id) : getStreamUrl(track.id),
           getTrackDuration(track.id).catch(() => null),
         ]);
         if (resolvedDur && resolvedDur > 0) {
