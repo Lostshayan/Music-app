@@ -455,7 +455,7 @@ export default function App() {
           if (recentList[0].durationSecs) {
             setDuration(recentList[0].durationSecs);
           }
-          if (isTauri()) prefetchStream(recentList[0].id);
+          if (isTauri()) recentList.slice(0, 3).forEach((t) => prefetchStream(t.id));
         }
       }
       const savedSnow = localStorage.getItem("ytm_next_snow");
@@ -3050,6 +3050,7 @@ function ShelfCarousel({
           <div
             key={track.id}
             onMouseEnter={() => prefetchStream(track.id)}
+            onPointerDown={() => prefetchStream(track.id)}
             onClick={() => onPlay(track)}
             className="group w-40 shrink-0 cursor-pointer"
           >
@@ -3106,6 +3107,7 @@ function TrackList({
           <div
             key={track.id}
             onMouseEnter={() => prefetchStream(track.id)}
+            onPointerDown={() => prefetchStream(track.id)}
             onClick={() => onPlay(track)}
             className={`group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 transition ${
               active

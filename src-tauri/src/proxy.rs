@@ -19,6 +19,7 @@ use crate::innertube::{self, ResolvedStream};
 const CACHE_TTL: Duration = Duration::from_secs(20 * 60);
 const HEAD_BYTES: usize = 512 * 1024; // Pre-buffer first 512 KiB (~32s of 128kbps AAC)
 const MAX_HEAD_ENTRIES: usize = 12;
+const MAX_FULL_ENTRIES: usize = 4;
 
 #[derive(Clone)]
 pub struct CachedStream {
@@ -34,6 +35,8 @@ pub struct ProxyState {
     pub visitor_data: Arc<Mutex<String>>,
     pub cache: Arc<Mutex<HashMap<String, CachedStream>>>,
     pub head_order: Arc<Mutex<VecDeque<String>>>,
+    pub full_cache: Arc<Mutex<HashMap<String, (Vec<u8>, String)>>>,
+    pub full_order: Arc<Mutex<VecDeque<String>>>,
     pub inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     pub pending_auth: Arc<Mutex<Option<(String, String)>>>,
 }
@@ -45,6 +48,8 @@ impl ProxyState {
             visitor_data: Arc::new(Mutex::new(String::new())),
             cache: Arc::new(Mutex::new(HashMap::new())),
             head_order: Arc::new(Mutex::new(VecDeque::new())),
+            full_cache: Arc::new(Mutex::new(HashMap::new())),
+            full_order: Arc::new(Mutex::new(VecDeque::new())),
             inflight: Arc::new(Mutex::new(HashMap::new())),
             pending_auth: Arc::new(Mutex::new(None)),
         }
@@ -114,7 +119,7 @@ pub async fn get_or_resolve(state: &ProxyState, video_id: &str) -> anyhow::Resul
                     }
                     guard.clone()
                 };
-                let resolved = match innertube::resolve_audio(&state.http, video_id, &vd).await {
+                let mut resolved = match innertube::resolve_audio(&state.http, video_id, &vd).await {
                     Ok(r) => r,
                     Err(_) => {
                         let fresh_vd = innertube::fetch_visitor_data(&state.http).await;
@@ -125,10 +130,12 @@ pub async fn get_or_resolve(state: &ProxyState, video_id: &str) -> anyhow::Resul
                     }
                 };
                 let total_size = resolved.content_length;
+                let head = resolved.initial_head.take().map(Bytes::from);
+                let has_head = head.is_some();
                 let entry = CachedStream {
                     resolved,
                     resolved_at: Instant::now(),
-                    head: None,
+                    head,
                     total_size,
                 };
                 state
@@ -136,6 +143,18 @@ pub async fn get_or_resolve(state: &ProxyState, video_id: &str) -> anyhow::Resul
                     .lock()
                     .await
                     .insert(video_id.to_owned(), entry.clone());
+                if has_head {
+                    let mut order = state.head_order.lock().await;
+                    order.retain(|id| id != video_id);
+                    order.push_back(video_id.to_owned());
+                    if order.len() > MAX_HEAD_ENTRIES {
+                        if let Some(evicted) = order.pop_front() {
+                            if let Some(old) = state.cache.lock().await.get_mut(&evicted) {
+                                old.head = None;
+                            }
+                        }
+                    }
+                }
                 Ok::<_, anyhow::Error>(entry)
             }
             .await;
@@ -205,6 +224,9 @@ pub async fn fetch_full_audio(
     state: &ProxyState,
     video_id: &str,
 ) -> anyhow::Result<(Vec<u8>, String)> {
+    if let Some(hit) = state.full_cache.lock().await.get(video_id).cloned() {
+        return Ok(hit);
+    }
     let entry = get_or_resolve(state, video_id).await?;
     let mime = entry.resolved.mime_type.clone();
     let url = entry.resolved.url.clone();
@@ -219,12 +241,14 @@ pub async fn fetch_full_audio(
     if let Some(total) = entry.total_size {
         if let Some(ref head) = prefix {
             if total <= start_offset {
-                return Ok((head.to_vec(), mime));
+                let res = (head.to_vec(), mime);
+                cache_full(state, video_id, &res).await;
+                return Ok(res);
             }
         }
         let remaining = total.saturating_sub(start_offset);
-        if remaining > 1024 * 1024 {
-            let chunk_count = 4u64;
+        if remaining > 512 * 1024 {
+            let chunk_count = 6u64;
             let chunk_size = (remaining + chunk_count - 1) / chunk_count;
             let mut tasks = Vec::new();
             let mut offset = start_offset;
@@ -253,7 +277,9 @@ pub async fn fetch_full_audio(
                 for c in chunks {
                     out.extend_from_slice(&c);
                 }
-                return Ok((out, mime));
+                let res = (out, mime);
+                cache_full(state, video_id, &res).await;
+                return Ok(res);
             }
         }
     }
@@ -272,7 +298,9 @@ pub async fn fetch_full_audio(
                 let mut out = Vec::with_capacity(head.len() + tail.len());
                 out.extend_from_slice(&head);
                 out.extend_from_slice(&tail);
-                return Ok((out, mime));
+                let res = (out, mime);
+                cache_full(state, video_id, &res).await;
+                return Ok(res);
             }
         }
     }
@@ -292,7 +320,25 @@ pub async fn fetch_full_audio(
         }
     };
     let bytes = resp.bytes().await?;
-    Ok((bytes.to_vec(), mime))
+    let res = (bytes.to_vec(), mime);
+    cache_full(state, video_id, &res).await;
+    Ok(res)
+}
+
+async fn cache_full(state: &ProxyState, video_id: &str, data: &(Vec<u8>, String)) {
+    state
+        .full_cache
+        .lock()
+        .await
+        .insert(video_id.to_owned(), data.clone());
+    let mut order = state.full_order.lock().await;
+    order.retain(|id| id != video_id);
+    order.push_back(video_id.to_owned());
+    if order.len() > MAX_FULL_ENTRIES {
+        if let Some(evicted) = order.pop_front() {
+            state.full_cache.lock().await.remove(&evicted);
+        }
+    }
 }
 
 fn parse_total_size(headers: &reqwest::header::HeaderMap) -> Option<u64> {

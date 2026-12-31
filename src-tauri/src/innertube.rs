@@ -51,6 +51,7 @@ pub struct ResolvedStream {
     pub content_length: Option<u64>,
     pub duration_secs: Option<f64>,
     pub user_agent: String,
+    pub initial_head: Option<Vec<u8>>,
 }
 
 pub async fn fetch_visitor_data(http: &reqwest::Client) -> String {
@@ -80,40 +81,60 @@ pub async fn fetch_visitor_data(http: &reqwest::Client) -> String {
     String::new()
 }
 
+const INITIAL_HEAD_BYTES: usize = 256 * 1024; // 256 KiB (~16s of 128kbps AAC)
+
+async fn resolve_with_client(
+    http: &reqwest::Client,
+    video_id: &str,
+    visitor_data: &str,
+    client: &Client,
+) -> anyhow::Result<ResolvedStream> {
+    let resp = player_with(http, video_id, visitor_data, client).await?;
+    let mut stream = extract_audio(&resp, client.ua)?;
+    let end = INITIAL_HEAD_BYTES - 1;
+    let probe = http
+        .get(&stream.url)
+        .header("User-Agent", &stream.user_agent)
+        .header("Range", format!("bytes=0-{end}"))
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await?;
+    if !probe.status().is_success() {
+        anyhow::bail!("Stream returned HTTP {}", probe.status());
+    }
+    if stream.content_length.is_none() {
+        if let Some(cr) = probe
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+        {
+            if let Some((_, total)) = cr.split_once('/') {
+                stream.content_length = total.trim().parse::<u64>().ok();
+            }
+        }
+    }
+    let bytes = probe.bytes().await?;
+    if !bytes.is_empty() {
+        stream.initial_head = Some(bytes.to_vec());
+    }
+    Ok(stream)
+}
+
 pub async fn resolve_audio(
     http: &reqwest::Client,
     video_id: &str,
     visitor_data: &str,
 ) -> anyhow::Result<ResolvedStream> {
-    let mut last_err = anyhow::anyhow!("Stream unavailable");
-    for client in [&IOS_PRODUCER, &IOS, &VISIONOS] {
-        match player_with(http, video_id, visitor_data, client).await {
-            Ok(resp) => match extract_audio(&resp, client.ua) {
-                Ok(stream) => {
-                    // Verify googlevideo URL is actually readable (catches 403 Forbidden before caching)
-                    let probe = http
-                        .get(&stream.url)
-                        .header("User-Agent", &stream.user_agent)
-                        .header("Range", "bytes=0-0")
-                        .timeout(std::time::Duration::from_secs(5))
-                        .send()
-                        .await;
-                    match probe {
-                        Ok(r) if r.status().is_success() => return Ok(stream),
-                        Ok(r) => {
-                            last_err = anyhow::anyhow!("Stream returned HTTP {}", r.status());
-                        }
-                        Err(e) => {
-                            last_err = e.into();
-                        }
-                    }
-                }
-                Err(err) => last_err = err,
-            },
-            Err(err) => last_err = err,
-        }
+    // Race IOS_PRODUCER and IOS concurrently so the fastest valid stream wins immediately.
+    let f1 = Box::pin(resolve_with_client(http, video_id, visitor_data, &IOS_PRODUCER));
+    let f2 = Box::pin(resolve_with_client(http, video_id, visitor_data, &IOS));
+    match futures_util::future::select_ok([f1, f2]).await {
+        Ok((stream, _)) => Ok(stream),
+        Err(err) => match resolve_with_client(http, video_id, visitor_data, &VISIONOS).await {
+            Ok(stream) => Ok(stream),
+            Err(_) => Err(err),
+        },
     }
-    Err(last_err)
 }
 
 async fn player_with(
@@ -217,5 +238,6 @@ fn extract_audio(resp: &Value, ua: &str) -> anyhow::Result<ResolvedStream> {
         content_length,
         duration_secs,
         user_agent: ua.to_owned(),
+        initial_head: None,
     })
 }
