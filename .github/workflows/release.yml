@@ -51,15 +51,32 @@ jobs:
         run: |
           npx tauri android init
           cp -r src-tauri/icons/android/* src-tauri/gen/android/app/src/main/res/
+          mkdir -p src-tauri/gen/android/app/src/main/java/com/shayan/ytmusicnext
+          cp src-tauri/android-overlay/*.kt src-tauri/gen/android/app/src/main/java/com/shayan/ytmusicnext/
           python3 - << 'EOF'
           p = "src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           s = open(p).read()
           if "usesCleartextTraffic" not in s:
               s = s.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
-          if "RECORD_AUDIO" not in s:
-              s = s.replace("<application", '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application', 1)
+          perms = [
+              "android.permission.RECORD_AUDIO",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.WAKE_LOCK",
+          ]
+          for perm in perms:
+              if perm not in s:
+                  s = s.replace("<application", f'<uses-permission android:name="{perm}" />\n    <application', 1)
+          if "MusicService" not in s:
+              s = s.replace(
+                  "</application>",
+                  '    <service android:name=".MusicService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n    </application>',
+                  1,
+              )
           open(p, "w").write(s)
           assert "usesCleartextTraffic" in open(p).read(), "Failed to set usesCleartextTraffic"
+          assert "MusicService" in open(p).read(), "Failed to register MusicService"
           EOF
           grep "usesCleartextTraffic" src-tauri/gen/android/app/src/main/AndroidManifest.xml
           npx tauri android build --apk --target aarch64

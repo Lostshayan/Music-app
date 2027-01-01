@@ -76,6 +76,34 @@ import {
 type Tab = "home" | "explore" | "library" | "search" | "queue" | "settings";
 type RepeatMode = "off" | "all" | "one";
 
+interface AndroidAudioBridge {
+  playTrack: (
+    url: string,
+    title: string,
+    artist: string,
+    thumbUrl: string,
+    durationMs: number,
+    crossfadeSecs: number
+  ) => void;
+  togglePlayPause: () => void;
+  pause: () => void;
+  resume: () => void;
+  seekTo: (secs: number) => void;
+  setVolume: (vol: number) => void;
+}
+
+interface AndroidAudioEvent {
+  type: "timeupdate" | "play" | "pause" | "ended" | "next" | "prev" | "error";
+  currentTime?: number;
+  duration?: number;
+  message?: string;
+}
+
+function getAndroidAudio(): AndroidAudioBridge | null {
+  if (typeof window === "undefined") return null;
+  return (window as unknown as { AndroidAudio?: AndroidAudioBridge }).AndroidAudio ?? null;
+}
+
 interface Playlist {
   id: string;
   name: string;
@@ -385,8 +413,21 @@ export default function App() {
   const fadeTimerRef = useRef<number | null>(null);
   const crossfadeTriggeredRef = useRef(false);
   const trueDurationRef = useRef<number | null>(null);
+  const nativeLoadedRef = useRef(false);
   const activeLyricRef = useRef<HTMLParagraphElement | null>(null);
   const skippedRef = useRef<Set<string>>(new Set());
+
+  const seekTo = useCallback((secs: number) => {
+    setCurrentTime(secs);
+    const androidAudio = getAndroidAudio();
+    if (androidAudio && nativeLoadedRef.current) {
+      androidAudio.seekTo(secs);
+      return;
+    }
+    if (audioRef.current) {
+      audioRef.current.currentTime = secs;
+    }
+  }, []);
 
   const cancelFade = useCallback(() => {
     if (fadeTimerRef.current !== null) {
@@ -696,6 +737,41 @@ export default function App() {
       trueDurationRef.current = track.durationSecs ?? null;
       setDuration(track.durationSecs ?? 0);
       try {
+        const androidAudio = getAndroidAudio();
+        if (androidAudio) {
+          const [streamUrl, resolvedDur] = await Promise.all([
+            getStreamUrl(track.id),
+            getTrackDuration(track.id).catch(() => null),
+          ]);
+          const effectiveDur =
+            resolvedDur && resolvedDur > 0 ? resolvedDur : track.durationSecs ?? 0;
+          if (effectiveDur > 0) {
+            trueDurationRef.current = effectiveDur;
+            setDuration(effectiveDur);
+          }
+          nativeLoadedRef.current = true;
+          androidAudio.setVolume(muted ? 0 : volume);
+          androidAudio.playTrack(
+            streamUrl,
+            track.title,
+            track.artist,
+            highResThumb(track.thumb, 512) ?? track.thumb ?? "",
+            Math.round(effectiveDur * 1000),
+            crossfadeSecs
+          );
+          setIsPlaying(true);
+          setRecentlyPlayed((prev) => {
+            const next = [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 20);
+            try {
+              localStorage.setItem("ytm_next_recent", JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+          return;
+        }
+
         const [streamUrl, resolvedDur] = await Promise.all([
           isAndroid() ? getAudioBlobUrl(track.id) : getStreamUrl(track.id),
           getTrackDuration(track.id).catch(() => null),
@@ -823,10 +899,18 @@ export default function App() {
 
   const handleNext = useCallback(() => {
     if (queue.length === 0) return;
-    if (repeat === "one" && audioRef.current) {
-      audioRef.current.currentTime = 0;
-      audioRef.current.play();
-      return;
+    if (repeat === "one") {
+      const androidAudio = getAndroidAudio();
+      if (androidAudio && nativeLoadedRef.current) {
+        seekTo(0);
+        androidAudio.resume();
+        return;
+      }
+      if (audioRef.current) {
+        audioRef.current.currentTime = 0;
+        audioRef.current.play();
+        return;
+      }
     }
     if (shuffle && queue.length > 1) {
       let nextIdx = currentIndex;
@@ -843,10 +927,16 @@ export default function App() {
     } else {
       setIsPlaying(false);
     }
-  }, [currentIndex, playAtIndex, queue.length, repeat, shuffle]);
+  }, [currentIndex, playAtIndex, queue.length, repeat, seekTo, shuffle]);
 
   const handlePrev = useCallback(() => {
-    if (audioRef.current && audioRef.current.currentTime > 3) {
+    const androidAudio = getAndroidAudio();
+    if (androidAudio && nativeLoadedRef.current) {
+      if (currentTime > 3) {
+        seekTo(0);
+        return;
+      }
+    } else if (audioRef.current && audioRef.current.currentTime > 3) {
       audioRef.current.currentTime = 0;
       return;
     }
@@ -855,10 +945,20 @@ export default function App() {
     } else if (repeat === "all" && queue.length > 0) {
       playAtIndex(queue.length - 1);
     }
-  }, [currentIndex, playAtIndex, queue.length, repeat]);
+  }, [currentIndex, currentTime, playAtIndex, queue.length, repeat, seekTo]);
 
   const togglePlayPause = useCallback(() => {
-    if (!audioRef.current || !currentTrack) return;
+    if (!currentTrack) return;
+    const androidAudio = getAndroidAudio();
+    if (androidAudio) {
+      if (!nativeLoadedRef.current) {
+        loadAndPlay(currentTrack);
+        return;
+      }
+      androidAudio.togglePlayPause();
+      return;
+    }
+    if (!audioRef.current) return;
     if (!audioRef.current.src) {
       loadAndPlay(currentTrack);
       return;
@@ -876,10 +976,78 @@ export default function App() {
 
   useEffect(() => {
     cancelFade();
+    const vol = muted ? 0 : volume;
+    const androidAudio = getAndroidAudio();
+    if (androidAudio) {
+      androidAudio.setVolume(vol);
+    }
     if (audioRef.current) {
-      audioRef.current.volume = muted ? 0 : volume;
+      audioRef.current.volume = vol;
     }
   }, [cancelFade, volume, muted]);
+
+  const handleNextRef = useRef(handleNext);
+  handleNextRef.current = handleNext;
+  const handlePrevRef = useRef(handlePrev);
+  handlePrevRef.current = handlePrev;
+
+  useEffect(() => {
+    if (!getAndroidAudio()) return;
+    const win = window as unknown as {
+      __androidAudioEvent?: (ev: AndroidAudioEvent) => void;
+    };
+    win.__androidAudioEvent = (ev: AndroidAudioEvent) => {
+      if (ev.type === "timeupdate") {
+        const t = ev.currentTime ?? 0;
+        setCurrentTime(t);
+        const evDur = ev.duration ?? 0;
+        const known = trueDurationRef.current;
+        if (known && known > 0) {
+          setDuration(known);
+        } else if (evDur > 0) {
+          setDuration(evDur);
+        }
+        if (sponsorBlockEnabled) {
+          for (const seg of segments) {
+            const key = `${seg.start}-${seg.end}`;
+            if (t >= seg.start && t < seg.end - 0.5 && !skippedRef.current.has(key)) {
+              skippedRef.current.add(key);
+              seekTo(seg.end);
+              showToast(`Skipped ${seg.category.replace("_", " ")}`);
+              break;
+            }
+          }
+        }
+        const effectiveDur = known && known > 0 ? known : evDur;
+        if (
+          crossfadeSecs > 0 &&
+          repeat !== "one" &&
+          !crossfadeTriggeredRef.current &&
+          effectiveDur > crossfadeSecs + 4 &&
+          t >= effectiveDur - crossfadeSecs
+        ) {
+          crossfadeTriggeredRef.current = true;
+          handleNextRef.current();
+        }
+      } else if (ev.type === "play") {
+        setIsBuffering(false);
+        setIsPlaying(true);
+      } else if (ev.type === "pause") {
+        setIsPlaying(false);
+      } else if (ev.type === "ended" || ev.type === "next") {
+        handleNextRef.current();
+      } else if (ev.type === "prev") {
+        handlePrevRef.current();
+      } else if (ev.type === "error") {
+        setIsPlaying(false);
+        setIsBuffering(false);
+        showToast(ev.message || "Playback error");
+      }
+    };
+    return () => {
+      delete win.__androidAudioEvent;
+    };
+  }, [crossfadeSecs, repeat, seekTo, segments, showToast, sponsorBlockEnabled]);
 
   useEffect(() => {
     if (!currentTrack || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
@@ -2299,11 +2467,7 @@ export default function App() {
                           max={duration || 100}
                           step={0.1}
                           value={Math.min(currentTime, duration || 100)}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value);
-                            setCurrentTime(val);
-                            if (audioRef.current) audioRef.current.currentTime = val;
-                          }}
+                          onChange={(e) => seekTo(parseFloat(e.target.value))}
                           className="apple-slider w-full"
                           aria-label="Seek"
                         />
@@ -2493,9 +2657,7 @@ export default function App() {
                         <p
                           key={`${line.time}-${i}`}
                           ref={active ? activeLyricRef : null}
-                          onClick={() => {
-                            if (audioRef.current) audioRef.current.currentTime = line.time;
-                          }}
+                          onClick={() => seekTo(line.time)}
                           className={`${
                             lyricsExpanded ? "origin-center text-[26px] md:text-[32px]" : "origin-left text-[26px]"
                           } cursor-pointer font-bold leading-snug tracking-tight transition-all duration-300 ${
@@ -2641,11 +2803,7 @@ export default function App() {
             max={duration || 100}
             step={0.1}
             value={Math.min(currentTime, duration || 100)}
-            onChange={(e) => {
-              const val = parseFloat(e.target.value);
-              setCurrentTime(val);
-              if (audioRef.current) audioRef.current.currentTime = val;
-            }}
+            onChange={(e) => seekTo(parseFloat(e.target.value))}
             className="absolute inset-0 h-3 w-full cursor-pointer opacity-0"
             aria-label="Seek"
           />
